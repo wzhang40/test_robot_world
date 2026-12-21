@@ -1,0 +1,151 @@
+# Common Commands — Rover & Humanoid Playpen
+
+All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the project's Python 3.12 venv (`.venv/bin/python`).
+
+---
+
+## 1. Training
+
+### A. Immortal Universal Event-Quasimetric Recursive Explorer (`immortal_shout.py` v6) *(Recommended)*
+One single immortal blind robot (`0` resets across its entire existence, **zero sensor/motor wire labels** — invariant even under `--permute-channels` shuffled wires!) with factorized cross-channel slot predictors, **adaptive-depth recursive shout hierarchy** (`Level 0 -> Level 1 -> Level 2 -> ...` with per-level multi-minute `EventRingBuffer`s), **event-latched top-down subgoal commitment**, **Quasimetric Frontier Expansion** $D_{\text{cov}}(\hat{z}) = \min_{c \in \mathcal{C}} d_{\text{quasi}}(c, \hat{z})$, **autonomous `InfoValueCritic`**, **precursor-indexed episodic flashbacks**, **100% imagination-trained closed-loop goal policy**, and **VM-style hibernation snapshots** (`mjSTATE_FULLPHYSICS` + all memories so `--resume` has zero perceived reset).
+
+```bash
+# Run from birth on any morphology & world (humanoid_open, humanoid, snake, rover)
+.venv/bin/python immortal_shout.py --robot humanoid_open --total-steps 200000 --save-dir checkpoints_v6_humanoid_open
+.venv/bin/python immortal_shout.py --robot humanoid --total-steps 100000 --save-dir checkpoints_v6_humanoid_toys
+.venv/bin/python immortal_shout.py --robot snake --total-steps 60000 --save-dir checkpoints_v6_snake
+.venv/bin/python immortal_shout.py --robot rover --permute-channels --total-steps 50000 --save-dir checkpoints_v6_rover_perm
+
+# Resume an unbroken immortal timeline seamlessly (+200k steps, zero perceived reset!)
+.venv/bin/python immortal_shout.py --robot humanoid_open --total-steps 200000 --resume checkpoints_v6_humanoid_open/latest.pt --save-dir checkpoints_v6_humanoid_open
+
+# Wake a live interactive viewer clone mid-motion (poke/flip with Ctrl+Right-drag!) or replay Museum clips
+.venv/bin/python watch.py --checkpoint checkpoints_v6_humanoid_open/latest.pt --explore
+.venv/bin/python watch.py --checkpoint checkpoints_v6_snake/latest.pt --explore
+.venv/bin/python watch.py --checkpoint checkpoints_v6_humanoid_toys/latest.pt --explore
+.venv/bin/python watch.py --checkpoint checkpoints_v6_rover_perm/latest.pt --explore
+.venv/bin/python watch.py --museum checkpoints_v6_humanoid_open/movements
+.venv/bin/python watch.py --museum checkpoints_v6_snake/movements
+```
+
+### B. Episodic Open-Ended Blind Explorer (`open_ended_mpc.py`)
+Blind robot (vestibular IMU + 19 full-body tactile skin sensors + proprioception, zero GPS) using `symlog` + `bfloat16` compiled GPU-MPC, scale-free sparse-to-dense causal probing, competence-gated snippet-anchored **All-Pairs Dynamic Skill Graph** (Floyd-Warshall shortest paths + 1-hop shortcut probing + speed/smoothness/energy refinement), and permanent **Movement Museum**.
+
+```bash
+# Multi-hour unattended run: continue expanding from the 160k checkpoint (+600k steps, ~3.5 hours)
+.venv/bin/python open_ended_mpc.py --robot humanoid_open --total-steps 600000 --resume checkpoints_open_ended_v2/latest.pt --save-dir checkpoints_open_ended_v2
+
+# Multi-hour Stage C run from scratch: destructive-pain safety veto + noisy sensors (600k steps, ~3.5 hours)
+.venv/bin/python open_ended_mpc.py --robot humanoid_open --total-steps 600000 --sensor-noise 0.03 --pain-limit 6.0 --save-dir checkpoints_stage_c_v2
+
+# Quick Stage A run (80k real steps)
+.venv/bin/python open_ended_mpc.py --robot humanoid_open --total-steps 80000 --sensor-noise 0.0 --pain-limit off --save-dir checkpoints_open_ended_v2
+
+# Replay every interesting movement ever discovered in the Movement Museum
+.venv/bin/python watch.py --museum checkpoints_open_ended_v2/movements
+
+# Watch live & interact (cycles discovered skills via multi-hop shortest paths; or --skill 12, or --explore!)
+.venv/bin/python watch.py --checkpoint checkpoints_open_ended_v2/latest.pt
+.venv/bin/python watch.py --checkpoint checkpoints_open_ended_v2/latest.pt --skill 12
+.venv/bin/python watch.py --checkpoint checkpoints_open_ended_v2/latest.pt --explore
+```
+
+### B. GPU MJWarp DP Option-Value + BALD + Frontier Archive *(Brute-force parallel physics)*
+```bash
+# Train 2M steps across 1,024 parallel CUDA humanoids (~1 min!)
+.venv/bin/python empowerment_dp.py --total-steps 2000000 --num-envs 1024 --save-dir checkpoints_dp_gpu
+
+# Resume / accumulate more GPU steps
+.venv/bin/python empowerment_dp.py --total-steps 5000000 --num-envs 1024 --resume checkpoints_dp_gpu/latest.pt --save-dir checkpoints_dp_gpu
+
+# Watch live or replay highlights from GPU DP-Empowerment
+.venv/bin/python watch.py --checkpoint checkpoints_dp_gpu/latest.pt
+.venv/bin/python watch.py --highlights checkpoints_dp_gpu/highlights.npz
+```
+
+### B. SAC + METRA (Continuous Unsupervised Skill Discovery)
+```bash
+# Train supine open-floor humanoid (8 canonical skills, resumable)
+.venv/bin/python metra.py --robot humanoid_open --total-steps 400000 --skill-dim 4 --num-envs 16 --save-dir checkpoints_metra_v2
+
+# Resume / accumulate more training from an existing checkpoint
+.venv/bin/python metra.py --robot humanoid_open --total-steps 500000 --skill-dim 4 --num-envs 16 --resume checkpoints_metra_v2/latest.pt --save-dir checkpoints_metra_v2
+```
+
+### B. Dreamer-BALD (Discrete Latent World Model + 50/50 Hypothesis Splitting + Imagination)
+```bash
+# Train with K=8 world-model hypotheses, 16x16 discrete latents, and 12 archived skills
+.venv/bin/python dreamer_bald.py --robot humanoid_open --total-steps 100000 --ensemble-size 8 --num-skills 12 --save-dir checkpoints_bald_skills
+```
+
+### C. PPO + Plan2Explore (or RND)
+```bash
+# Supine open-floor humanoid with Plan2Explore ensemble disagreement
+.venv/bin/python train.py --robot humanoid_open --curiosity plan2explore --total-steps 500000 --num-envs 16 --save-dir checkpoints_open
+
+# Humanoid in 4-toy playpen
+.venv/bin/python train.py --robot humanoid --curiosity plan2explore --total-steps 500000 --num-envs 16 --save-dir checkpoints_humanoid
+
+# Wheeled rover in 4-toy playpen (Plan2Explore or RND)
+.venv/bin/python train.py --robot rover --curiosity plan2explore --total-steps 400000 --num-envs 16 --save-dir checkpoints
+.venv/bin/python train.py --robot rover --curiosity rnd --total-steps 400000 --num-envs 16 --save-dir checkpoints_rnd
+```
+
+---
+
+## 2. Watching & Replaying in 3D MuJoCo Viewer
+
+### Watch Live Policy (Auto-detects robot & algorithm from checkpoint)
+```bash
+# METRA: automatically cycles through all canonical skills (1 per episode)
+.venv/bin/python watch.py --checkpoint checkpoints_metra_v2/latest.pt
+
+# Run one specific skill (0..7 for skill-dim 4, or 0..11 for 12 skills)
+.venv/bin/python watch.py --checkpoint checkpoints_metra_v2/latest.pt --skill 2
+
+# Dreamer-BALD: watch explorer policy, or cycle through archived skills
+.venv/bin/python watch.py --checkpoint checkpoints_bald_skills/latest.pt --stochastic
+.venv/bin/python watch.py --checkpoint checkpoints_bald_skills/latest.pt --cycle-skills
+
+# PPO+Plan2Explore: deterministic or stochastic exploration
+.venv/bin/python watch.py --checkpoint checkpoints_open/latest.pt --stochastic
+
+# Untrained random baseline (good for comparing against trained runs)
+.venv/bin/python watch.py --robot humanoid_open --random
+
+# Long continuous ("lifelong") episode without frequent resets
+.venv/bin/python watch.py --checkpoint checkpoints_metra_v2/latest.pt --max-steps 20000
+```
+
+### Replay Historical Training Highlights
+```bash
+# Best-first replay of top recorded episodes from training
+.venv/bin/python watch.py --highlights checkpoints_metra_v2/highlights.npz
+
+# Chronological order at 1.5x playback speed
+.venv/bin/python watch.py --highlights checkpoints_metra_v2/highlights.npz --chronological --speed 1.5
+```
+
+### Interactive Viewer Controls (Live Mode Only)
+* **Double-click** any body (robot torso/limb or toy) to select it.
+* **`Ctrl` + Right-click drag**: push/pull the selected body with a live 3D force.
+* **`Ctrl` + Left-click drag**: twist/rotate the selected body.
+* **`Space`**: pause/resume physics; **`Backspace`**: reset viewer camera.
+
+---
+
+## 3. Robot Options (`--robot`)
+| Flag | Description |
+| :--- | :--- |
+| `humanoid_open` | 16-DOF humanoid starting flat on its back on an infinite empty floor (pure proprioception + 6 touch sensors). |
+| `humanoid` | 16-DOF humanoid inside the 3.2m × 3.2m walled playpen with 4 interactive toys (ball, cube, pillar, spring lever). |
+| `rover` | Differential-drive wheeled rover with 1-DOF front pusher blade & fragile top dome in the 4-toy playpen. |
+| `snake` | 8-DOF 3D limbless articulated snake (`~1.05m`, 9 segments, alternating lateral yaw & dorsal pitch) on an infinite floor. |
+
+---
+
+## 4. Useful Outputs Saved Per Run
+* `<save_dir>/latest.pt` — latest model weights & normalization stats.
+* `<save_dir>/step_XXXXk.pt` — periodic milestone checkpoints for comparing progress over time.
+* `<save_dir>/highlights.npz` — compressed `qpos` trajectories of the highest-scoring episodes.
+* `<save_dir>/training_curves.png` — pain, curiosity/METRA progress, and motor milestone plots.

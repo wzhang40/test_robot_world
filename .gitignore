@@ -1,0 +1,18 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Large training checkpoints, replay buffers, and transient logs
+checkpoints*/
+*.pt
+*.pth
+*.npz
+*.mcap
+/tmp/
+
+# Editor / OS / R artifacts
+.Rhistory
+.DS_Store
+*.swp

@@ -1,0 +1,156 @@
+<mujoco model="humanoid_playpen">
+  <compiler angle="radian"/>
+
+  <option timestep="0.004" impratio="10" integrator="implicitfast" cone="elliptic" fricmix="geometric" solmix="series"/>
+
+  <size nkey="1"/>
+
+  <default>
+    <joint armature="0.015" damping="0.3 0.3 0.3"/>
+    <geom solref="0.008"/>
+    <default class="limb">
+      <geom friction="0.85 0.015 0.002"/>
+    </default>
+    <default class="foot">
+      <geom condim="4" friction="1.2 0.02 0.002"/>
+    </default>
+    <default class="toy">
+      <geom friction="0.4 0.008 0.001"/>
+    </default>
+  </default>
+
+  <asset>
+    <texture type="2d" colorspace="auto" name="floor_grid_tex" builtin="checker" rgb1="0.86 0.88 0.91" rgb2="0.76 0.79 0.83" width="512" height="512"/>
+    <material name="floor_mat" texture="floor_grid_tex" texrepeat="8 8" reflectance="0.06"/>
+  </asset>
+
+  <worldbody>
+    <geom name="floor" size="2.6 2.6 0.1" type="plane" friction="1 0.015 0.002" material="floor_mat"/>
+    <geom name="wall_north" size="1.64 0.04 0.14" pos="0 1.64 0.14" type="box" friction="0.5 0.01 0.001" rgba="0.32 0.36 0.42 1"/>
+    <geom name="wall_south" size="1.64 0.04 0.14" pos="0 -1.64 0.14" type="box" friction="0.5 0.01 0.001" rgba="0.32 0.36 0.42 1"/>
+    <geom name="wall_east" size="0.04 1.64 0.14" pos="1.64 0 0.14" type="box" friction="0.5 0.01 0.001" rgba="0.32 0.36 0.42 1"/>
+    <geom name="wall_west" size="0.04 1.64 0.14" pos="-1.64 0 0.14" type="box" friction="0.5 0.01 0.001" rgba="0.32 0.36 0.42 1"/>
+    <camera name="overview" quat="0.882978 0.469414 0 0" pos="0 -3.4 2.4"/>
+    <light name="sun" pos="1.8 -1.8 4.5" dir="-0.276172 0.276172 -0.920575" diffuse="0.88 0.88 0.88" specular="0.25 0.25 0.25"/>
+    <light name="fill" castshadow="false" pos="-2.2 2.2 3.2" dir="0.348155 -0.348155 -0.870388" diffuse="0.35 0.38 0.42"/>
+    <body name="pelvis" pos="0 0 0.62">
+      <joint name="root_freejoint" type="free" armature="0" damping="0 0 0"/>
+      <geom name="pelvis_geom" class="limb" size="0.068 0.075" quat="0.707107 0.707107 0 0" type="capsule" rgba="0.22 0.3 0.42 1" mass="3.2"/>
+      <body name="torso" pos="0 0 0.085">
+        <joint name="abdomen_y" range="-0.85 0.65" armature="0.02" damping="0.5 0 0" axis="0 1 0" limited="true"/>
+        <joint name="abdomen_z" range="-0.7 0.7" armature="0.02" damping="0.4 0 0" limited="true"/>
+        <geom name="torso_geom" class="limb" size="0.075 0.115 0.135" pos="0 0 0.14" type="box" rgba="0.2 0.52 0.82 1" mass="5"/>
+        <site name="imu_site" size="0.015" pos="0 0 0.14" rgba="1 1 0 0.3"/>
+        <site name="torso_touch_site" size="0.085 0.125 0.145" pos="0 0 0.14" type="box" rgba="0.2 0.8 1 0"/>
+        <body name="head" pos="0 0 0.355">
+          <geom name="head_geom" class="limb" size="0.082" rgba="0.94 0.76 0.45 1" mass="1.4"/>
+          <geom name="head_visor" size="0.02 0.052 0.022" pos="0.068 0 0.012" type="box" contype="0" conaffinity="0" group="1" rgba="0.12 0.15 0.22 1" mass="0"/>
+          <site name="head_touch_site" size="0.092" rgba="1 0.2 0.2 0"/>
+        </body>
+        <body name="l_upper_arm" pos="0 0.145 0.24">
+          <joint name="l_shoulder_pitch" range="-1.8 1.4" damping="0.25 0 0" axis="0 1 0" limited="true"/>
+          <joint name="l_shoulder_roll" range="-0.4 1.8" damping="0.25 0 0" axis="1 0 0" limited="true"/>
+          <geom name="l_uarm_geom" class="limb" size="0.036 0.105" pos="0 0 -0.105" type="capsule" rgba="0.26 0.6 0.88 1" mass="0.85"/>
+          <body name="l_forearm" pos="0 0 -0.22">
+            <joint name="l_elbow" range="-1.9 0.05" damping="0.18 0 0" axis="0 1 0" limited="true"/>
+            <geom name="l_farm_geom" class="limb" size="0.031 0.095" pos="0 0 -0.095" type="capsule" rgba="0.88 0.88 0.9 1" mass="0.6"/>
+            <geom name="l_hand_geom" class="limb" size="0.038" pos="0 0 -0.21" rgba="0.95 0.58 0.2 1" mass="0.25"/>
+            <site name="l_hand_touch_site" size="0.046" pos="0 0 -0.21" rgba="1 0.6 0.2 0"/>
+          </body>
+        </body>
+        <body name="r_upper_arm" pos="0 -0.145 0.24">
+          <joint name="r_shoulder_pitch" range="-1.8 1.4" damping="0.25 0 0" axis="0 1 0" limited="true"/>
+          <joint name="r_shoulder_roll" range="-1.8 0.4" damping="0.25 0 0" axis="1 0 0" limited="true"/>
+          <geom name="r_uarm_geom" class="limb" size="0.036 0.105" pos="0 0 -0.105" type="capsule" rgba="0.26 0.6 0.88 1" mass="0.85"/>
+          <body name="r_forearm" pos="0 0 -0.22">
+            <joint name="r_elbow" range="-1.9 0.05" damping="0.18 0 0" axis="0 1 0" limited="true"/>
+            <geom name="r_farm_geom" class="limb" size="0.031 0.095" pos="0 0 -0.095" type="capsule" rgba="0.88 0.88 0.9 1" mass="0.6"/>
+            <geom name="r_hand_geom" class="limb" size="0.038" pos="0 0 -0.21" rgba="0.95 0.58 0.2 1" mass="0.25"/>
+            <site name="r_hand_touch_site" size="0.046" pos="0 0 -0.21" rgba="1 0.6 0.2 0"/>
+          </body>
+        </body>
+      </body>
+      <body name="l_thigh" pos="0 0.088 -0.06">
+        <joint name="l_hip_pitch" range="-1.5 0.9" armature="0.02" damping="0.45 0 0" axis="0 1 0" limited="true"/>
+        <joint name="l_hip_roll" range="-0.45 0.7" armature="0.02" damping="0.35 0 0" axis="1 0 0" limited="true"/>
+        <geom name="l_thigh_geom" class="limb" size="0.048 0.125" pos="0 0 -0.125" type="capsule" rgba="0.24 0.34 0.48 1" mass="1.9"/>
+        <body name="l_shin" pos="0 0 -0.26">
+          <joint name="l_knee" range="-0.05 2" armature="0.02" damping="0.35 0 0" axis="0 1 0" limited="true"/>
+          <geom name="l_shin_geom" class="limb" size="0.04 0.125" pos="0 0 -0.125" type="capsule" rgba="0.84 0.86 0.9 1" mass="1.3"/>
+          <body name="l_foot" pos="0 0 -0.26">
+            <joint name="l_ankle" range="-0.75 0.75" damping="0.25 0 0" axis="0 1 0" limited="true"/>
+            <geom name="l_foot_geom" class="foot" size="0.088 0.046 0.02" pos="0.032 0 -0.02" type="box" rgba="0.18 0.2 0.24 1" mass="0.55"/>
+            <site name="l_foot_touch_site" size="0.094 0.052 0.026" pos="0.032 0 -0.02" type="box" rgba="0.3 0.9 0.4 0"/>
+          </body>
+        </body>
+      </body>
+      <body name="r_thigh" pos="0 -0.088 -0.06">
+        <joint name="r_hip_pitch" range="-1.5 0.9" armature="0.02" damping="0.45 0 0" axis="0 1 0" limited="true"/>
+        <joint name="r_hip_roll" range="-0.7 0.45" armature="0.02" damping="0.35 0 0" axis="1 0 0" limited="true"/>
+        <geom name="r_thigh_geom" class="limb" size="0.048 0.125" pos="0 0 -0.125" type="capsule" rgba="0.24 0.34 0.48 1" mass="1.9"/>
+        <body name="r_shin" pos="0 0 -0.26">
+          <joint name="r_knee" range="-0.05 2" armature="0.02" damping="0.35 0 0" axis="0 1 0" limited="true"/>
+          <geom name="r_shin_geom" class="limb" size="0.04 0.125" pos="0 0 -0.125" type="capsule" rgba="0.84 0.86 0.9 1" mass="1.3"/>
+          <body name="r_foot" pos="0 0 -0.26">
+            <joint name="r_ankle" range="-0.75 0.75" damping="0.25 0 0" axis="0 1 0" limited="true"/>
+            <geom name="r_foot_geom" class="foot" size="0.088 0.046 0.02" pos="0.032 0 -0.02" type="box" rgba="0.18 0.2 0.24 1" mass="0.55"/>
+            <site name="r_foot_touch_site" size="0.094 0.052 0.026" pos="0.032 0 -0.02" type="box" rgba="0.3 0.9 0.4 0"/>
+          </body>
+        </body>
+      </body>
+    </body>
+    <body name="toy_ball" pos="0.65 0.35 0.12">
+      <joint name="toy_ball_joint" type="free" armature="0" damping="0 0 0"/>
+      <geom name="toy_ball_geom" class="toy" size="0.12" friction="0.35 0.005 0.002" rgba="0.9 0.26 0.22 1" mass="0.4"/>
+    </body>
+    <body name="toy_cube" pos="0.6 -0.5 0.1">
+      <joint name="toy_cube_joint" type="free" armature="0" damping="0 0 0"/>
+      <geom name="toy_cube_geom" class="toy" size="0.1 0.1 0.1" type="box" friction="0.35" rgba="0.22 0.74 0.42 1" mass="1.2"/>
+    </body>
+    <body name="toy_pillar" pos="-0.65 0.5 0.2">
+      <joint name="toy_pillar_joint" type="free" armature="0" damping="0 0 0"/>
+      <geom name="toy_pillar_geom" class="toy" size="0.075 0.2" type="cylinder" friction="0.4 0.01 0.002" rgba="0.68 0.34 0.86 1" mass="0.85"/>
+    </body>
+    <body name="toy_lever_post" pos="-0.65 -0.65 0.18">
+      <geom name="toy_lever_post_geom" size="0.04 0.18" type="cylinder" rgba="0.35 0.35 0.38 1"/>
+      <body name="toy_lever" pos="0 0 -0.02">
+        <joint name="toy_lever_joint" stiffness="1" range="-1.6 1.6" armature="0.01" damping="0.2 0 0" limited="true"/>
+        <geom name="toy_lever_blade" class="toy" size="0.2 0.022 0.1" pos="0.22 0 0" type="box" rgba="0.18 0.78 0.78 1" mass="0.55"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <general name="abdomen_y_act" joint="abdomen_y" ctrlrange="-0.85 0.65" ctrllimited="true" forcelimited="true" forcerange="-45 45" input="pos" biastype="affine" gainprm="45" biasprm="0 -45 -3.20266"/>
+    <general name="abdomen_z_act" joint="abdomen_z" ctrlrange="-0.7 0.7" ctrllimited="true" forcelimited="true" forcerange="-35 35" input="pos" biastype="affine" gainprm="35" biasprm="0 -35 -2.57411"/>
+    <general name="l_shoulder_pitch_act" joint="l_shoulder_pitch" ctrlrange="-1.8 1.4" ctrllimited="true" forcelimited="true" forcerange="-25 25" input="pos" biastype="affine" gainprm="25" biasprm="0 -25 -2.46406"/>
+    <general name="l_shoulder_roll_act" joint="l_shoulder_roll" ctrlrange="-0.4 1.8" ctrllimited="true" forcelimited="true" forcerange="-25 25" input="pos" biastype="affine" gainprm="25" biasprm="0 -25 -3.53005"/>
+    <general name="l_elbow_act" joint="l_elbow" ctrlrange="-1.9 0.05" ctrllimited="true" forcelimited="true" forcerange="-18 18" input="pos" biastype="affine" gainprm="18" biasprm="0 -18 -1.21495"/>
+    <general name="r_shoulder_pitch_act" joint="r_shoulder_pitch" ctrlrange="-1.8 1.4" ctrllimited="true" forcelimited="true" forcerange="-25 25" input="pos" biastype="affine" gainprm="25" biasprm="0 -25 -2.46406"/>
+    <general name="r_shoulder_roll_act" joint="r_shoulder_roll" ctrlrange="-1.8 0.4" ctrllimited="true" forcelimited="true" forcerange="-25 25" input="pos" biastype="affine" gainprm="25" biasprm="0 -25 -3.53005"/>
+    <general name="r_elbow_act" joint="r_elbow" ctrlrange="-1.9 0.05" ctrllimited="true" forcelimited="true" forcerange="-18 18" input="pos" biastype="affine" gainprm="18" biasprm="0 -18 -1.21495"/>
+    <general name="l_hip_pitch_act" joint="l_hip_pitch" ctrlrange="-1.5 0.9" ctrllimited="true" forcelimited="true" forcerange="-55 55" input="pos" biastype="affine" gainprm="55" biasprm="0 -55 -3.48554"/>
+    <general name="l_hip_roll_act" joint="l_hip_roll" ctrlrange="-0.45 0.7" ctrllimited="true" forcelimited="true" forcerange="-40 40" input="pos" biastype="affine" gainprm="40" biasprm="0 -40 -5.20588"/>
+    <general name="l_knee_act" joint="l_knee" ctrlrange="-0.05 2" ctrllimited="true" forcelimited="true" forcerange="-50 50" input="pos" biastype="affine" gainprm="50" biasprm="0 -50 -2.71188"/>
+    <general name="l_ankle_act" joint="l_ankle" ctrlrange="-0.75 0.75" ctrllimited="true" forcelimited="true" forcerange="-25 25" input="pos" biastype="affine" gainprm="25" biasprm="0 -25 -1.30298"/>
+    <general name="r_hip_pitch_act" joint="r_hip_pitch" ctrlrange="-1.5 0.9" ctrllimited="true" forcelimited="true" forcerange="-55 55" input="pos" biastype="affine" gainprm="55" biasprm="0 -55 -3.48554"/>
+    <general name="r_hip_roll_act" joint="r_hip_roll" ctrlrange="-0.7 0.45" ctrllimited="true" forcelimited="true" forcerange="-40 40" input="pos" biastype="affine" gainprm="40" biasprm="0 -40 -5.20588"/>
+    <general name="r_knee_act" joint="r_knee" ctrlrange="-0.05 2" ctrllimited="true" forcelimited="true" forcerange="-50 50" input="pos" biastype="affine" gainprm="50" biasprm="0 -50 -2.71188"/>
+    <general name="r_ankle_act" joint="r_ankle" ctrlrange="-0.75 0.75" ctrllimited="true" forcelimited="true" forcerange="-25 25" input="pos" biastype="affine" gainprm="25" biasprm="0 -25 -1.30298"/>
+  </actuator>
+
+  <sensor>
+    <accelerometer site="imu_site" name="torso_acc"/>
+    <gyro site="imu_site" name="torso_gyro"/>
+    <touch site="head_touch_site" name="head_touch"/>
+    <touch site="torso_touch_site" name="torso_touch"/>
+    <touch site="l_hand_touch_site" name="l_hand_touch"/>
+    <touch site="r_hand_touch_site" name="r_hand_touch"/>
+    <touch site="l_foot_touch_site" name="l_foot_touch"/>
+    <touch site="r_foot_touch_site" name="r_foot_touch"/>
+  </sensor>
+
+  <keyframe>
+    <key name="home"/>
+  </keyframe>
+</mujoco>

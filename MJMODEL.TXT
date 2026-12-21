@@ -1,0 +1,2342 @@
+MuJoCo version 4.2.0
+model name     rover_playpen
+
+MEMORY
+  total           797 KB
+  bvhs              2 KB
+  textures        768 KB
+  other            27 KB
+
+SIZES
+  nq                  32
+  nv                  28
+  nu                  3
+  nactuator           3
+  nout                3
+  nbody               11
+  nbvh                27
+  nbvhstatic          27
+  njnt                8
+  ntree               5
+  nM                  106
+  nB                  84
+  nC                  61
+  nD                  184
+  ngeom               21
+  nsite               4
+  ncam                1
+  nlight              2
+  ntex                1
+  ntexdata            786432
+  nmat                1
+  nsensor             5
+  nnames              737
+  npaths              1
+  nnames_map          114
+  nJmom               3
+  njmax               -1
+  nconmax             -1
+  nsensordata         9
+  narena              14680064
+  nbuffer             823411
+
+FLAG
+  flg_gravcomp        0
+  flg_surfacevel      0
+
+OPTION
+  timestep            0.004   
+  impratio            10      
+  tolerance           1e-08   
+  ls_tolerance        0.01    
+  noslip_tolerance    1e-06   
+  ccd_tolerance       1e-06   
+  sleep_tolerance     0.001   
+  gravity             0        0       -9.8     
+  wind                0        0        0       
+  magnetic            0       -0.5      0       
+  density             0       
+  viscosity           0       
+  o_margin            0       
+  o_solref            0.02     1       
+  o_solimp            0.9      0.95     0.001    0.5      2       
+  o_friction          1        1        0.005    0.0001   0.0001  
+  integrator          3
+  cone                1
+  jacobian            2
+  solver              2
+  iterations          100
+  ls_iterations       50
+  noslip_iterations   0
+  ccd_iterations      35
+  disableflags        0
+  enableflags         0
+  disableactuator     0
+  sdf_initpoints      40
+  sdf_iterations      10
+  fricmix             1
+  solmix              1
+
+VISUAL
+  GLOBAL
+    cameraid          -1
+    orthographic      0
+    fovy              45      
+    ipd               0.068   
+    azimuth           90      
+    elevation        -45      
+    linewidth         1       
+    glow              0.3     
+    realtime          1       
+    offwidth          640
+    offheight         480
+    ellipsoidinertia  0
+    bvactive          0
+  QUALITY
+    shadowsize        4096
+    offsamples        4
+    numslices         28
+    numstacks         16
+    numquads          4
+  HEADLIGHT
+    ambient           0.1      0.1      0.1     
+    diffuse           0.4      0.4      0.4     
+    specular          0.5      0.5      0.5     
+    active            2
+  MAP
+    stiffness         1e+02   
+    stiffnessrot      5e+02   
+    force             0.005   
+    torque            0.1     
+    alpha             0.3     
+    fogstart          3       
+    fogend            10      
+    znear             0.01    
+    zfar              50      
+    haze              0.3     
+    shadowclip        1       
+    shadowscale       0.6     
+    actuatortendon    2       
+  SCALE
+    forcewidth        0.1     
+    contactwidth      0.3     
+    contactheight     0.1     
+    connect           0.2     
+    com               0.4     
+    camera            0.3     
+    light             0.3     
+    selectpoint       0.2     
+    jointlength       1       
+    jointwidth        0.1     
+    actuatorlength    0.7     
+    actuatorwidth     0.2     
+    framelength       1       
+    framewidth        0.1     
+    constraint        0.1     
+    slidercrank       0.2     
+    frustum           10      
+  RGBA
+    fog               0        0        0        1       
+    haze              1        1        1        1       
+    force             1        0.5      0.5      1       
+    inertia           0.8      0.2      0.2      0.6     
+    joint             0.2      0.6      0.8      1       
+    actuator          0.2      0.25     0.2      1       
+    actuatornegative  0.2      0.6      0.9      1       
+    actuatorpositive  0.9      0.4      0.2      1       
+    com               0.9      0.9      0.9      1       
+    camera            0.6      0.9      0.6      1       
+    light             0.6      0.6      0.9      1       
+    selectpoint       0.9      0.9      0.1      1       
+    connect           0.2      0.2      0.8      1       
+    contactpoint      0.9      0.6      0.2      1       
+    contactforce      0.7      0.9      0.9      1       
+    contactfriction   0.9      0.8      0.4      1       
+    contacttorque     0.9      0.7      0.9      1       
+    contactgap        0.5      0.8      0.9      1       
+    rangefinder       1        1        0.1      1       
+    constraint        0.9      0        0        1       
+    slidercrank       0.5      0.3      0.8      1       
+    crankbroken       0.9      0        0        1       
+    frustum           1        1        0        0.2     
+    bv                0        1        0        0.5     
+    bvactive          1        0        0        0.5     
+
+totalmass             6.6     
+
+STATISTIC
+  meaninertia         0.55    
+  meanmass            0.66    
+  meansize            0.12    
+  extent              6.6     
+  center              0        0        0.14    
+
+qpos0                 0         0         0.075     1         0         0         0         0         0         0         0.75      0.35      0.1       1         0         0         0         0.65     -0.55      0.085     1         0         0         0        -0.7       0.55      0.16      1         0         0         0         0        
+
+qpos_spring           0         0         0.075     1         0         0         0         0         0         0         0.75      0.35      0.1       1         0         0         0         0.65     -0.55      0.085     1         0         0         0        -0.7       0.55      0.16      1         0         0         0         0        
+
+
+BODY 0:
+  name                  world
+  body_parentid         0 
+  body_rootid           0 
+  body_weldid           0 
+  body_mocapid          -1 
+  body_jntnum           0 
+  body_jntadr           -1 
+  body_dofnum           0 
+  body_dofadr           -1 
+  body_treeid           -1 
+  body_geomnum          5 
+  body_geomadr          0 
+  body_simple           1 
+  body_sameframe        1 
+  body_pos              0         0         0        
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            1         0         0         0        
+  body_mass             0        
+  body_subtreemass      6.6      
+  body_inertia          0         0         0        
+  body_invweight0       0         0        
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           0 
+  body_bvhnum           9 
+
+BODY 1:
+  name                  rover
+  body_parentid         0 
+  body_rootid           1 
+  body_weldid           1 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           0 
+  body_dofnum           6 
+  body_dofadr           0 
+  body_treeid           0 
+  body_geomnum          3 
+  body_geomadr          5 
+  body_simple           0 
+  body_sameframe        0 
+  body_pos              0         0         0.075    
+  body_quat             1         0         0         0        
+  body_ipos            -0.00011   0        -0.0024   
+  body_iquat            0         0.71      0         0.71     
+  body_mass             2.3      
+  body_subtreemass      3.2      
+  body_inertia          0.025     0.017     0.011    
+  body_invweight0       0.32      35       
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           9 
+  body_bvhnum           5 
+
+BODY 2:
+  name                  rover_head
+  body_parentid         1 
+  body_rootid           1 
+  body_weldid           1 
+  body_mocapid          -1 
+  body_jntnum           0 
+  body_jntadr           -1 
+  body_dofnum           0 
+  body_dofadr           -1 
+  body_treeid           0 
+  body_geomnum          1 
+  body_geomadr          8 
+  body_simple           0 
+  body_sameframe        1 
+  body_pos              0.01      0         0.068    
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            1         0         0         0        
+  body_mass             0.12     
+  body_subtreemass      0.12     
+  body_inertia          5.5e-05   5.5e-05   5.5e-05  
+  body_invweight0       0.45      35       
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           14 
+  body_bvhnum           1 
+
+BODY 3:
+  name                  left_wheel
+  body_parentid         1 
+  body_rootid           1 
+  body_weldid           3 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           1 
+  body_dofnum           1 
+  body_dofadr           6 
+  body_treeid           0 
+  body_geomnum          2 
+  body_geomadr          9 
+  body_simple           0 
+  body_sameframe        0 
+  body_pos             -0.01      0.13     -0.015    
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            0.71      0.71      0         0        
+  body_mass             0.25     
+  body_subtreemass      0.25     
+  body_inertia          0.00025   0.00025   0.00045  
+  body_invweight0       0.73      73       
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           15 
+  body_bvhnum           1 
+
+BODY 4:
+  name                  right_wheel
+  body_parentid         1 
+  body_rootid           1 
+  body_weldid           4 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           2 
+  body_dofnum           1 
+  body_dofadr           7 
+  body_treeid           0 
+  body_geomnum          2 
+  body_geomadr          11 
+  body_simple           0 
+  body_sameframe        0 
+  body_pos             -0.01     -0.13     -0.015    
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            0.71      0.71      0         0        
+  body_mass             0.25     
+  body_subtreemass      0.25     
+  body_inertia          0.00025   0.00025   0.00045  
+  body_invweight0       0.73      73       
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           16 
+  body_bvhnum           1 
+
+BODY 5:
+  name                  pusher
+  body_parentid         1 
+  body_rootid           1 
+  body_weldid           5 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           3 
+  body_dofnum           1 
+  body_dofadr           8 
+  body_treeid           0 
+  body_geomnum          3 
+  body_geomadr          13 
+  body_simple           0 
+  body_sameframe        0 
+  body_pos              0.15      0        -0.012    
+  body_quat             1         0         0         0        
+  body_ipos             0.046     0         0        
+  body_iquat            0.5       0.5      -0.5       0.5      
+  body_mass             0.26     
+  body_subtreemass      0.26     
+  body_inertia          0.0012    0.0012    0.00015  
+  body_invweight0       0.96      62       
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           17 
+  body_bvhnum           5 
+
+BODY 6:
+  name                  toy_ball
+  body_parentid         0 
+  body_rootid           6 
+  body_weldid           6 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           4 
+  body_dofnum           6 
+  body_dofadr           9 
+  body_treeid           1 
+  body_geomnum          1 
+  body_geomadr          16 
+  body_simple           1 
+  body_sameframe        1 
+  body_pos              0.75      0.35      0.1      
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            1         0         0         0        
+  body_mass             0.3      
+  body_subtreemass      0.3      
+  body_inertia          0.0012    0.0012    0.0012   
+  body_invweight0       3.3       8.3e+02  
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           22 
+  body_bvhnum           1 
+
+BODY 7:
+  name                  toy_cube
+  body_parentid         0 
+  body_rootid           7 
+  body_weldid           7 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           5 
+  body_dofnum           6 
+  body_dofadr           15 
+  body_treeid           2 
+  body_geomnum          1 
+  body_geomadr          17 
+  body_simple           1 
+  body_sameframe        1 
+  body_pos              0.65     -0.55      0.085    
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            1         0         0         0        
+  body_mass             0.9      
+  body_subtreemass      0.9      
+  body_inertia          0.0043    0.0043    0.0043   
+  body_invweight0       1.1       2.3e+02  
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           23 
+  body_bvhnum           1 
+
+BODY 8:
+  name                  toy_pillar
+  body_parentid         0 
+  body_rootid           8 
+  body_weldid           8 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           6 
+  body_dofnum           6 
+  body_dofadr           21 
+  body_treeid           3 
+  body_geomnum          1 
+  body_geomadr          18 
+  body_simple           1 
+  body_sameframe        1 
+  body_pos             -0.7       0.55      0.16     
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            1         0         0         0        
+  body_mass             0.65     
+  body_subtreemass      0.65     
+  body_inertia          0.0062    0.0062    0.0014   
+  body_invweight0       1.5       3.5e+02  
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           24 
+  body_bvhnum           1 
+
+BODY 9:
+  name                  toy_lever_post
+  body_parentid         0 
+  body_rootid           9 
+  body_weldid           0 
+  body_mocapid          -1 
+  body_jntnum           0 
+  body_jntadr           -1 
+  body_dofnum           0 
+  body_dofadr           -1 
+  body_treeid           -1 
+  body_geomnum          1 
+  body_geomadr          19 
+  body_simple           0 
+  body_sameframe        1 
+  body_pos             -0.65     -0.65      0.14     
+  body_quat             1         0         0         0        
+  body_ipos             0         0         0        
+  body_iquat            1         0         0         0        
+  body_mass             1.1      
+  body_subtreemass      1.5      
+  body_inertia          0.0074    0.0074    0.00066  
+  body_invweight0       0         0        
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           25 
+  body_bvhnum           1 
+
+BODY 10:
+  name                  toy_lever
+  body_parentid         9 
+  body_rootid           9 
+  body_weldid           10 
+  body_mocapid          -1 
+  body_jntnum           1 
+  body_jntadr           7 
+  body_dofnum           1 
+  body_dofadr           27 
+  body_treeid           4 
+  body_geomnum          1 
+  body_geomadr          20 
+  body_simple           0 
+  body_sameframe        3 
+  body_pos              0         0        -0.02     
+  body_quat             1         0         0         0        
+  body_ipos             0.19      0         0        
+  body_iquat            1         0         0         0        
+  body_mass             0.45     
+  body_subtreemass      0.45     
+  body_inertia          0.001     0.0053    0.0044   
+  body_invweight0       0.39      11       
+  body_gravcomp         0        
+  body_margin           0        
+  body_plugin           -1 
+  body_contype          1 
+  body_conaffinity      1 
+  body_bvhadr           26 
+  body_bvhnum           1 
+
+
+JOINT 0:
+  name                  rover_freejoint
+  jnt_type              0 
+  jnt_qposadr           0 
+  jnt_dofadr            0 
+  jnt_bodyid            1 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           0 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         0         1        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range             0         0        
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 1:
+  name                  left_wheel_joint
+  jnt_type              3 
+  jnt_qposadr           7 
+  jnt_dofadr            6 
+  jnt_bodyid            3 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           0 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         1         0        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range             0         0        
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 2:
+  name                  right_wheel_joint
+  jnt_type              3 
+  jnt_qposadr           8 
+  jnt_dofadr            7 
+  jnt_bodyid            4 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           0 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         1         0        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range             0         0        
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 3:
+  name                  pusher_joint
+  jnt_type              3 
+  jnt_qposadr           9 
+  jnt_dofadr            8 
+  jnt_bodyid            5 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           1 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         1         0        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range            -0.45      0.85     
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 4:
+  name                  toy_ball_joint
+  jnt_type              0 
+  jnt_qposadr           10 
+  jnt_dofadr            9 
+  jnt_bodyid            6 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           0 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         0         1        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range             0         0        
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 5:
+  name                  toy_cube_joint
+  jnt_type              0 
+  jnt_qposadr           17 
+  jnt_dofadr            15 
+  jnt_bodyid            7 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           0 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         0         1        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range             0         0        
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 6:
+  name                  toy_pillar_joint
+  jnt_type              0 
+  jnt_qposadr           24 
+  jnt_dofadr            21 
+  jnt_bodyid            8 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           0 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         0         1        
+  jnt_stiffness         0        
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range             0         0        
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+JOINT 7:
+  name                  toy_lever_joint
+  jnt_type              3 
+  jnt_qposadr           31 
+  jnt_dofadr            27 
+  jnt_bodyid            10 
+  jnt_actuatorid        -1 
+  jnt_group             0 
+  jnt_plasticadr        -1 
+  jnt_limited           1 
+  jnt_actfrclimited     0 
+  jnt_actgravcomp       0 
+  jnt_solref            0.02      1        
+  jnt_solimp            0.9       0.95      0.001     0.5       2        
+  jnt_pos               0         0         0        
+  jnt_axis              0         0         1        
+  jnt_stiffness         0.8      
+  jnt_stiffnesspoly     0         0        
+  jnt_springyield       0        
+  jnt_range            -1.6       1.6      
+  jnt_actfrcrange       0         0        
+  jnt_margin            0        
+
+
+DOF 0:
+  dof_bodyid            1 
+  dof_jntid             0 
+  dof_parentid          -1 
+  dof_treeid            0 
+  dof_Madr              0 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        0.32     
+  dof_M0                3.2      
+  dof_length            1        
+
+DOF 1:
+  dof_bodyid            1 
+  dof_jntid             0 
+  dof_parentid          0 
+  dof_treeid            0 
+  dof_Madr              1 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        0.32     
+  dof_M0                3.2      
+  dof_length            1        
+
+DOF 2:
+  dof_bodyid            1 
+  dof_jntid             0 
+  dof_parentid          1 
+  dof_treeid            0 
+  dof_Madr              3 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        0.32     
+  dof_M0                3.2      
+  dof_length            1        
+
+DOF 3:
+  dof_bodyid            1 
+  dof_jntid             0 
+  dof_parentid          2 
+  dof_treeid            0 
+  dof_Madr              6 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        35       
+  dof_M0                0.022    
+  dof_length            0.19     
+
+DOF 4:
+  dof_bodyid            1 
+  dof_jntid             0 
+  dof_parentid          3 
+  dof_treeid            0 
+  dof_Madr              10 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        35       
+  dof_M0                0.029    
+  dof_length            0.19     
+
+DOF 5:
+  dof_bodyid            1 
+  dof_jntid             0 
+  dof_parentid          4 
+  dof_treeid            0 
+  dof_Madr              15 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        35       
+  dof_M0                0.045    
+  dof_length            0.19     
+
+DOF 6:
+  dof_bodyid            3 
+  dof_jntid             1 
+  dof_parentid          5 
+  dof_treeid            0 
+  dof_Madr              21 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0.008    
+  dof_damping           0.04     
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.2e+02  
+  dof_M0                0.0085   
+  dof_length            0.063    
+
+DOF 7:
+  dof_bodyid            4 
+  dof_jntid             2 
+  dof_parentid          5 
+  dof_treeid            0 
+  dof_Madr              28 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0.008    
+  dof_damping           0.04     
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.2e+02  
+  dof_M0                0.0085   
+  dof_length            0.063    
+
+DOF 8:
+  dof_bodyid            5 
+  dof_jntid             3 
+  dof_parentid          5 
+  dof_treeid            0 
+  dof_Madr              35 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0.01     
+  dof_damping           0.12     
+  dof_dampingpoly       0         0        
+  dof_invweight0        96       
+  dof_M0                0.011    
+  dof_length            0.13     
+
+DOF 9:
+  dof_bodyid            6 
+  dof_jntid             4 
+  dof_parentid          -1 
+  dof_treeid            1 
+  dof_Madr              42 
+  dof_simplenum         18 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        3.3      
+  dof_M0                0.3      
+  dof_length            1        
+
+DOF 10:
+  dof_bodyid            6 
+  dof_jntid             4 
+  dof_parentid          9 
+  dof_treeid            1 
+  dof_Madr              43 
+  dof_simplenum         17 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        3.3      
+  dof_M0                0.3      
+  dof_length            1        
+
+DOF 11:
+  dof_bodyid            6 
+  dof_jntid             4 
+  dof_parentid          10 
+  dof_treeid            1 
+  dof_Madr              45 
+  dof_simplenum         16 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        3.3      
+  dof_M0                0.3      
+  dof_length            1        
+
+DOF 12:
+  dof_bodyid            6 
+  dof_jntid             4 
+  dof_parentid          11 
+  dof_treeid            1 
+  dof_Madr              48 
+  dof_simplenum         15 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        8.3e+02  
+  dof_M0                0.0012   
+  dof_length            0.1      
+
+DOF 13:
+  dof_bodyid            6 
+  dof_jntid             4 
+  dof_parentid          12 
+  dof_treeid            1 
+  dof_Madr              52 
+  dof_simplenum         14 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        8.3e+02  
+  dof_M0                0.0012   
+  dof_length            0.1      
+
+DOF 14:
+  dof_bodyid            6 
+  dof_jntid             4 
+  dof_parentid          13 
+  dof_treeid            1 
+  dof_Madr              57 
+  dof_simplenum         13 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        8.3e+02  
+  dof_M0                0.0012   
+  dof_length            0.1      
+
+DOF 15:
+  dof_bodyid            7 
+  dof_jntid             5 
+  dof_parentid          -1 
+  dof_treeid            2 
+  dof_Madr              63 
+  dof_simplenum         12 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.1      
+  dof_M0                0.9      
+  dof_length            1        
+
+DOF 16:
+  dof_bodyid            7 
+  dof_jntid             5 
+  dof_parentid          15 
+  dof_treeid            2 
+  dof_Madr              64 
+  dof_simplenum         11 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.1      
+  dof_M0                0.9      
+  dof_length            1        
+
+DOF 17:
+  dof_bodyid            7 
+  dof_jntid             5 
+  dof_parentid          16 
+  dof_treeid            2 
+  dof_Madr              66 
+  dof_simplenum         10 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.1      
+  dof_M0                0.9      
+  dof_length            1        
+
+DOF 18:
+  dof_bodyid            7 
+  dof_jntid             5 
+  dof_parentid          17 
+  dof_treeid            2 
+  dof_Madr              69 
+  dof_simplenum         9 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        2.3e+02  
+  dof_M0                0.0043   
+  dof_length            0.15     
+
+DOF 19:
+  dof_bodyid            7 
+  dof_jntid             5 
+  dof_parentid          18 
+  dof_treeid            2 
+  dof_Madr              73 
+  dof_simplenum         8 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        2.3e+02  
+  dof_M0                0.0043   
+  dof_length            0.15     
+
+DOF 20:
+  dof_bodyid            7 
+  dof_jntid             5 
+  dof_parentid          19 
+  dof_treeid            2 
+  dof_Madr              78 
+  dof_simplenum         7 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        2.3e+02  
+  dof_M0                0.0043   
+  dof_length            0.15     
+
+DOF 21:
+  dof_bodyid            8 
+  dof_jntid             6 
+  dof_parentid          -1 
+  dof_treeid            3 
+  dof_Madr              84 
+  dof_simplenum         6 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.5      
+  dof_M0                0.65     
+  dof_length            1        
+
+DOF 22:
+  dof_bodyid            8 
+  dof_jntid             6 
+  dof_parentid          21 
+  dof_treeid            3 
+  dof_Madr              85 
+  dof_simplenum         5 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.5      
+  dof_M0                0.65     
+  dof_length            1        
+
+DOF 23:
+  dof_bodyid            8 
+  dof_jntid             6 
+  dof_parentid          22 
+  dof_treeid            3 
+  dof_Madr              87 
+  dof_simplenum         4 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        1.5      
+  dof_M0                0.65     
+  dof_length            1        
+
+DOF 24:
+  dof_bodyid            8 
+  dof_jntid             6 
+  dof_parentid          23 
+  dof_treeid            3 
+  dof_Madr              90 
+  dof_simplenum         3 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        3.5e+02  
+  dof_M0                0.0062   
+  dof_length            0.17     
+
+DOF 25:
+  dof_bodyid            8 
+  dof_jntid             6 
+  dof_parentid          24 
+  dof_treeid            3 
+  dof_Madr              94 
+  dof_simplenum         2 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        3.5e+02  
+  dof_M0                0.0062   
+  dof_length            0.17     
+
+DOF 26:
+  dof_bodyid            8 
+  dof_jntid             6 
+  dof_parentid          25 
+  dof_treeid            3 
+  dof_Madr              99 
+  dof_simplenum         1 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0        
+  dof_damping           0        
+  dof_dampingpoly       0         0        
+  dof_invweight0        3.5e+02  
+  dof_M0                0.0014   
+  dof_length            0.17     
+
+DOF 27:
+  dof_bodyid            10 
+  dof_jntid             7 
+  dof_parentid          -1 
+  dof_treeid            4 
+  dof_Madr              105 
+  dof_simplenum         0 
+  dof_solref            0.02      1        
+  dof_solimp            0.9       0.95      0.001     0.5       2        
+  dof_frictionloss      0        
+  dof_armature          0.01     
+  dof_damping           0.18     
+  dof_dampingpoly       0         0        
+  dof_invweight0        33       
+  dof_M0                0.031    
+  dof_length            0.19     
+
+
+TREE 0:
+  tree_bodyadr          1 
+  tree_bodynum          5 
+  tree_dofadr           0 
+  tree_dofnum           9 
+  tree_sleep_policy     1 
+
+TREE 1:
+  tree_bodyadr          6 
+  tree_bodynum          1 
+  tree_dofadr           9 
+  tree_dofnum           6 
+  tree_sleep_policy     2 
+
+TREE 2:
+  tree_bodyadr          7 
+  tree_bodynum          1 
+  tree_dofadr           15 
+  tree_dofnum           6 
+  tree_sleep_policy     2 
+
+TREE 3:
+  tree_bodyadr          8 
+  tree_bodynum          1 
+  tree_dofadr           21 
+  tree_dofnum           6 
+  tree_sleep_policy     2 
+
+TREE 4:
+  tree_bodyadr          10 
+  tree_bodynum          1 
+  tree_dofadr           27 
+  tree_dofnum           1 
+  tree_sleep_policy     2 
+
+
+GEOM 0:
+  name                  floor
+  geom_type             0 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           0 
+  geom_dataid           -1 
+  geom_matid            0 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             2.6       2.6       0.1      
+  geom_aabb             0         0        -5e+09     1e+10     1e+10     5e+09    
+  geom_rbound           0        
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.9       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.5       0.5       0.5       1        
+
+GEOM 1:
+  name                  wall_north
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           0 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             1.6       0.04      0.14     
+  geom_aabb             0         0         0         1.6       0.04      0.14     
+  geom_rbound           1.6      
+  geom_pos              0         1.6       0.14     
+  geom_quat             1         0         0         0        
+  geom_friction         0.5       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.32      0.36      0.42      1        
+
+GEOM 2:
+  name                  wall_south
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           0 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             1.6       0.04      0.14     
+  geom_aabb             0         0         0         1.6       0.04      0.14     
+  geom_rbound           1.6      
+  geom_pos              0        -1.6       0.14     
+  geom_quat             1         0         0         0        
+  geom_friction         0.5       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.32      0.36      0.42      1        
+
+GEOM 3:
+  name                  wall_east
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           0 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.04      1.6       0.14     
+  geom_aabb             0         0         0         0.04      1.6       0.14     
+  geom_rbound           1.6      
+  geom_pos              1.6       0         0.14     
+  geom_quat             1         0         0         0        
+  geom_friction         0.5       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.32      0.36      0.42      1        
+
+GEOM 4:
+  name                  wall_west
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           0 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.04      1.6       0.14     
+  geom_aabb             0         0         0         0.04      1.6       0.14     
+  geom_rbound           1.6      
+  geom_pos             -1.6       0         0.14     
+  geom_quat             1         0         0         0        
+  geom_friction         0.5       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.32      0.36      0.42      1        
+
+GEOM 5:
+  name                  chassis_geom
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           1 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.14      0.11      0.045    
+  geom_aabb             0         0         0         0.14      0.11      0.045    
+  geom_rbound           0.18     
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.5       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.18      0.48      0.78      1        
+
+GEOM 6:
+  name                  caster_front
+  geom_type             2 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           1 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.02      0         0        
+  geom_aabb             0         0         0         0.02      0.02      0.02     
+  geom_rbound           0.02     
+  geom_pos              0.11      0        -0.055    
+  geom_quat             1         0         0         0        
+  geom_friction         0.04      0.001     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.65      0.68      0.72      1        
+
+GEOM 7:
+  name                  caster_rear
+  geom_type             2 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           1 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.02      0         0        
+  geom_aabb             0         0         0         0.02      0.02      0.02     
+  geom_rbound           0.02     
+  geom_pos             -0.12      0        -0.055    
+  geom_quat             1         0         0         0        
+  geom_friction         0.04      0.001     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.65      0.68      0.72      1        
+
+GEOM 8:
+  name                  head_geom
+  geom_type             2 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           2 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.034     0         0        
+  geom_aabb             0         0         0         0.034     0.034     0.034    
+  geom_rbound           0.034    
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         1         0.005     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.95      0.55      0.15      1        
+
+GEOM 9:
+  name                  left_wheel_geom
+  geom_type             5 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           3 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        2 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.06      0.018     0        
+  geom_aabb             0         0         0         0.06      0.06      0.018    
+  geom_rbound           0.063    
+  geom_pos              0         0         0        
+  geom_quat             0.71      0.71      0         0        
+  geom_friction         1.2       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.15      0.16      0.18      1        
+
+GEOM 10:
+  name                  left_wheel_spoke
+  geom_type             6 
+  geom_contype          0 
+  geom_conaffinity      0 
+  geom_condim           3 
+  geom_bodyid           3 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            1 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.042     0.003     0.008    
+  geom_aabb             0         0         0         0.042     0.003     0.008    
+  geom_rbound           0.043    
+  geom_pos              0         0.019     0        
+  geom_quat             1         0         0         0        
+  geom_friction         1         0.005     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.9       0.9       0.9       1        
+
+GEOM 11:
+  name                  right_wheel_geom
+  geom_type             5 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           4 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        2 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.06      0.018     0        
+  geom_aabb             0         0         0         0.06      0.06      0.018    
+  geom_rbound           0.063    
+  geom_pos              0         0         0        
+  geom_quat             0.71      0.71      0         0        
+  geom_friction         1.2       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.15      0.16      0.18      1        
+
+GEOM 12:
+  name                  right_wheel_spoke
+  geom_type             6 
+  geom_contype          0 
+  geom_conaffinity      0 
+  geom_condim           3 
+  geom_bodyid           4 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            1 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.042     0.003     0.008    
+  geom_aabb             0         0         0         0.042     0.003     0.008    
+  geom_rbound           0.043    
+  geom_pos              0        -0.019     0        
+  geom_quat             1         0         0         0        
+  geom_friction         1         0.005     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.9       0.9       0.9       1        
+
+GEOM 13:
+  name                  pusher_arm_l
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           5 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.025     0.01      0.012    
+  geom_aabb             0         0         0         0.025     0.01      0.012    
+  geom_rbound           0.029    
+  geom_pos              0.025     0.06      0        
+  geom_quat             1         0         0         0        
+  geom_friction         1         0.005     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.25      0.28      0.32      1        
+
+GEOM 14:
+  name                  pusher_arm_r
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           5 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.025     0.01      0.012    
+  geom_aabb             0         0         0         0.025     0.01      0.012    
+  geom_rbound           0.029    
+  geom_pos              0.025    -0.06      0        
+  geom_quat             1         0         0         0        
+  geom_friction         1         0.005     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.25      0.28      0.32      1        
+
+GEOM 15:
+  name                  pusher_blade
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           5 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.012     0.12      0.034    
+  geom_aabb             0         0         0         0.012     0.12      0.034    
+  geom_rbound           0.12     
+  geom_pos              0.055     0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.6       0.01      0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.92      0.78      0.18      1        
+
+GEOM 16:
+  name                  toy_ball_geom
+  geom_type             2 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           6 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.1       0         0        
+  geom_aabb             0         0         0         0.1       0.1       0.1      
+  geom_rbound           0.1      
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.35      0.005     0.002    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.9       0.26      0.22      1        
+
+GEOM 17:
+  name                  toy_cube_geom
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           7 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.085     0.085     0.085    
+  geom_aabb             0         0         0         0.085     0.085     0.085    
+  geom_rbound           0.15     
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.32      0.008     0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.22      0.74      0.42      1        
+
+GEOM 18:
+  name                  toy_pillar_geom
+  geom_type             5 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           8 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.065     0.16      0        
+  geom_aabb             0         0         0         0.065     0.065     0.16     
+  geom_rbound           0.17     
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.4       0.01      0.002    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.68      0.34      0.86      1        
+
+GEOM 19:
+  name                  toy_lever_post_geom
+  geom_type             5 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           9 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        1 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.035     0.14      0        
+  geom_aabb             0         0         0         0.035     0.035     0.14     
+  geom_rbound           0.14     
+  geom_pos              0         0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         1         0.005     0.0001   
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.35      0.35      0.38      1        
+
+GEOM 20:
+  name                  toy_lever_blade
+  geom_type             6 
+  geom_contype          1 
+  geom_conaffinity      1 
+  geom_condim           3 
+  geom_bodyid           10 
+  geom_dataid           -1 
+  geom_matid            -1 
+  geom_group            0 
+  geom_priority         0 
+  geom_plugin           -1 
+  geom_sameframe        3 
+  geom_castshadow       1 
+  geom_solref           0.008     1        
+  geom_solimp           0.9       0.95      0.001     0.5       2        
+  geom_size             0.17      0.018     0.08     
+  geom_aabb             0         0         0         0.17      0.018     0.08     
+  geom_rbound           0.19     
+  geom_pos              0.19      0         0        
+  geom_quat             1         0         0         0        
+  geom_friction         0.4       0.008     0.001    
+  geom_margin           0        
+  geom_gap              0        
+  geom_surfacevel       0         0         0         0         0         0        
+  geom_adhesion         0        
+  geom_fluid            0         0         0         0         0         0         0         0         0         0         0         0        
+  geom_rgba             0.18      0.78      0.78      1        
+
+
+SITE 0:
+  name                  imu_site
+  site_type             2 
+  site_bodyid           1 
+  site_dataid           -1 
+  site_matid            -1 
+  site_group            0 
+  site_sameframe        1 
+  site_size             0.015     0         0        
+  site_pos              0         0         0        
+  site_quat             1         0         0         0        
+  site_rgba             1         1         0         0.4      
+
+SITE 1:
+  name                  chassis_touch_site
+  site_type             6 
+  site_bodyid           1 
+  site_dataid           -1 
+  site_matid            -1 
+  site_group            0 
+  site_sameframe        1 
+  site_size             0.15      0.12      0.048    
+  site_pos              0         0         0        
+  site_quat             1         0         0         0        
+  site_rgba             0.1       0.8       1         0        
+
+SITE 2:
+  name                  head_touch_site
+  site_type             2 
+  site_bodyid           2 
+  site_dataid           -1 
+  site_matid            -1 
+  site_group            0 
+  site_sameframe        1 
+  site_size             0.04      0         0        
+  site_pos              0         0         0        
+  site_quat             1         0         0         0        
+  site_rgba             1         0.2       0.2       0        
+
+SITE 3:
+  name                  pusher_touch_site
+  site_type             6 
+  site_bodyid           5 
+  site_dataid           -1 
+  site_matid            -1 
+  site_group            0 
+  site_sameframe        3 
+  site_size             0.02      0.12      0.04     
+  site_pos              0.055     0         0        
+  site_quat             1         0         0         0        
+  site_rgba             1         0.8       0         0        
+
+
+CAMERA 0:
+  name                  overview
+  cam_mode              0 
+  cam_bodyid            0 
+  cam_targetbodyid      -1 
+  cam_pos               0        -3.2       2.6      
+  cam_quat              0.9       0.43      0         0        
+  cam_poscom0           0.077    -3         2.5      
+  cam_pos0              0        -3.2       2.6      
+  cam_mat0              1         0         0         0         0.63     -0.78      0         0.78      0.63     
+  cam_projection        0 
+  cam_fovy              45       
+  cam_ipd               0.068    
+  cam_resolution        1  1 
+  cam_output            1 
+  cam_sensorsize        0         0        
+  cam_intrinsic         0.01      0.01      0         0        
+  cam_distortion        0         0         0         0         0         0         0         0        
+
+
+LIGHT 0:
+  name                  sun
+  light_mode            0 
+  light_bodyid          0 
+  light_targetbodyid    -1 
+  light_type            0 
+  light_texid           -1 
+  light_castshadow      1 
+  light_bulbradius      0.02     
+  light_intensity       0        
+  light_range           10       
+  light_active          1 
+  light_pos             1.5      -1.5       4        
+  light_dir            -0.28      0.28     -0.92     
+  light_poscom0         1.6      -1.3       3.9      
+  light_pos0            1.5      -1.5       4        
+  light_dir0           -0.28      0.28     -0.92     
+  light_attenuation     1         0         0        
+  light_cutoff          45       
+  light_softness        0.2      
+  light_exponent        10       
+  light_ambient         0         0         0        
+  light_diffuse         0.85      0.85      0.85     
+  light_specular        0.25      0.25      0.25     
+
+LIGHT 1:
+  name                  fill
+  light_mode            0 
+  light_bodyid          0 
+  light_targetbodyid    -1 
+  light_type            0 
+  light_texid           -1 
+  light_castshadow      0 
+  light_bulbradius      0.02     
+  light_intensity       0        
+  light_range           10       
+  light_active          1 
+  light_pos            -2         2         3        
+  light_dir             0.35     -0.35     -0.87     
+  light_poscom0        -1.9       2.2       2.9      
+  light_pos0           -2         2         3        
+  light_dir0            0.35     -0.35     -0.87     
+  light_attenuation     1         0         0        
+  light_cutoff          45       
+  light_softness        0.2      
+  light_exponent        10       
+  light_ambient         0         0         0        
+  light_diffuse         0.35      0.38      0.42     
+  light_specular        0.3       0.3       0.3      
+
+
+TEXTURE 0:
+  name                  floor_grid_tex
+  tex_type              0 
+  tex_colorspace        0 
+  tex_height            512 
+  tex_width             512 
+  tex_nchannel          3 
+  tex_adr               0 
+  tex_pathadr           -1 
+  tex_contenttypeadr    -1 
+
+
+MATERIAL 0:
+  name                  floor_mat
+  mat_texid             -1  0  -1  -1  -1  -1  -1  -1  -1  -1 
+  mat_texuniform        0 
+  mat_texrepeat         8         8        
+  mat_emission          0        
+  mat_specular          0.5      
+  mat_shininess         0.5      
+  mat_reflectance       0.08     
+  mat_metallic         -1        
+  mat_roughness        -1        
+  mat_rgba              1         1         1         1        
+
+
+ACTUATOR 0:
+  name                  left_wheel_vel
+  actuator_trntype      0 
+  actuator_dyntype      0 
+  actuator_gaintype     0 
+  actuator_biastype     1 
+  actuator_ctrladr      0 
+  actuator_ctrlnum      1 
+  actuator_ctrlspec     2 
+  actuator_outadr       0 
+  actuator_outnum       1 
+  actuator_actadr       -1 
+  actuator_actnum       0 
+  actuator_trnid        1  -1 
+  actuator_cranklength  0        
+  actuator_dynprm       1         0         0         0         0         0         0         0         0         0        
+  actuator_gainprm      2.2       0         0         0         0         0         0         0         0         0        
+  actuator_biasprm      0         0        -2.2       0         0         0         0         0         0         0        
+  actuator_actlimited   0 
+  actuator_actrange     0         0        
+  actuator_actearly     0 
+  actuator_history      0  0 
+  actuator_historyadr   -1 
+  actuator_delay        0        
+  actuator_damping      0        
+  actuator_dampingpoly  0         0        
+  actuator_armature     0        
+  actuator_group        0 
+  actuator_plugin       -1 
+  actuator_forcelimited 1 
+  actuator_forcerange  -5.5       5.5      
+  actuator_ctrllimited  1 
+  actuator_ctrlrange   -12        12       
+  actuator_gear         1         0         0         0         0         0        
+  actuator_acc0         1.2e+02  
+  actuator_length0      0        
+  actuator_lengthrange  0         0        
+
+ACTUATOR 1:
+  name                  right_wheel_vel
+  actuator_trntype      0 
+  actuator_dyntype      0 
+  actuator_gaintype     0 
+  actuator_biastype     1 
+  actuator_ctrladr      1 
+  actuator_ctrlnum      1 
+  actuator_ctrlspec     2 
+  actuator_outadr       1 
+  actuator_outnum       1 
+  actuator_actadr       -1 
+  actuator_actnum       0 
+  actuator_trnid        2  -1 
+  actuator_cranklength  0        
+  actuator_dynprm       1         0         0         0         0         0         0         0         0         0        
+  actuator_gainprm      2.2       0         0         0         0         0         0         0         0         0        
+  actuator_biasprm      0         0        -2.2       0         0         0         0         0         0         0        
+  actuator_actlimited   0 
+  actuator_actrange     0         0        
+  actuator_actearly     0 
+  actuator_history      0  0 
+  actuator_historyadr   -1 
+  actuator_delay        0        
+  actuator_damping      0        
+  actuator_dampingpoly  0         0        
+  actuator_armature     0        
+  actuator_group        0 
+  actuator_plugin       -1 
+  actuator_forcelimited 1 
+  actuator_forcerange  -5.5       5.5      
+  actuator_ctrllimited  1 
+  actuator_ctrlrange   -12        12       
+  actuator_gear         1         0         0         0         0         0        
+  actuator_acc0         1.2e+02  
+  actuator_length0      0        
+  actuator_lengthrange  0         0        
+
+ACTUATOR 2:
+  name                  pusher_pos
+  actuator_trntype      0 
+  actuator_dyntype      0 
+  actuator_gaintype     0 
+  actuator_biastype     1 
+  actuator_ctrladr      2 
+  actuator_ctrlnum      1 
+  actuator_ctrlspec     1 
+  actuator_outadr       2 
+  actuator_outnum       1 
+  actuator_actadr       -1 
+  actuator_actnum       0 
+  actuator_trnid        3  -1 
+  actuator_cranklength  0        
+  actuator_dynprm       1         0         0         0         0         0         0         0         0         0        
+  actuator_gainprm      14        0         0         0         0         0         0         0         0         0        
+  actuator_biasprm      0        -14       -0.77      0         0         0         0         0         0         0        
+  actuator_actlimited   0 
+  actuator_actrange     0         0        
+  actuator_actearly     0 
+  actuator_history      0  0 
+  actuator_historyadr   -1 
+  actuator_delay        0        
+  actuator_damping      0        
+  actuator_dampingpoly  0         0        
+  actuator_armature     0        
+  actuator_group        0 
+  actuator_plugin       -1 
+  actuator_forcelimited 1 
+  actuator_forcerange  -4.5       4.5      
+  actuator_ctrllimited  1 
+  actuator_ctrlrange   -0.45      0.85     
+  actuator_gear         1         0         0         0         0         0        
+  actuator_acc0         96       
+  actuator_length0      0        
+  actuator_lengthrange  0         0        
+
+
+SENSOR 0:
+  name                  rover_acc
+  sensor_type           1 
+  sensor_datatype       0 
+  sensor_needstage      3 
+  sensor_objtype        6 
+  sensor_objid          0 
+  sensor_reftype        0 
+  sensor_refid          -1 
+  sensor_intprm         0  0  0 
+  sensor_dim            3 
+  sensor_adr            0 
+  sensor_cutoff         0        
+  sensor_noise          0        
+  sensor_history        0  0 
+  sensor_historyadr     -1 
+  sensor_delay          0        
+  sensor_interval       0         0        
+  sensor_plugin         -1 
+
+SENSOR 1:
+  name                  rover_gyro
+  sensor_type           3 
+  sensor_datatype       0 
+  sensor_needstage      2 
+  sensor_objtype        6 
+  sensor_objid          0 
+  sensor_reftype        0 
+  sensor_refid          -1 
+  sensor_intprm         0  0  0 
+  sensor_dim            3 
+  sensor_adr            3 
+  sensor_cutoff         0        
+  sensor_noise          0        
+  sensor_history        0  0 
+  sensor_historyadr     -1 
+  sensor_delay          0        
+  sensor_interval       0         0        
+  sensor_plugin         -1 
+
+SENSOR 2:
+  name                  chassis_touch
+  sensor_type           0 
+  sensor_datatype       1 
+  sensor_needstage      3 
+  sensor_objtype        6 
+  sensor_objid          1 
+  sensor_reftype        0 
+  sensor_refid          -1 
+  sensor_intprm         0  0  0 
+  sensor_dim            1 
+  sensor_adr            6 
+  sensor_cutoff         0        
+  sensor_noise          0        
+  sensor_history        0  0 
+  sensor_historyadr     -1 
+  sensor_delay          0        
+  sensor_interval       0         0        
+  sensor_plugin         -1 
+
+SENSOR 3:
+  name                  head_touch
+  sensor_type           0 
+  sensor_datatype       1 
+  sensor_needstage      3 
+  sensor_objtype        6 
+  sensor_objid          2 
+  sensor_reftype        0 
+  sensor_refid          -1 
+  sensor_intprm         0  0  0 
+  sensor_dim            1 
+  sensor_adr            7 
+  sensor_cutoff         0        
+  sensor_noise          0        
+  sensor_history        0  0 
+  sensor_historyadr     -1 
+  sensor_delay          0        
+  sensor_interval       0         0        
+  sensor_plugin         -1 
+
+SENSOR 4:
+  name                  pusher_touch
+  sensor_type           0 
+  sensor_datatype       1 
+  sensor_needstage      3 
+  sensor_objtype        6 
+  sensor_objid          3 
+  sensor_reftype        0 
+  sensor_refid          -1 
+  sensor_intprm         0  0  0 
+  sensor_dim            1 
+  sensor_adr            8 
+  sensor_cutoff         0        
+  sensor_noise          0        
+  sensor_history        0  0 
+  sensor_historyadr     -1 
+  sensor_delay          0        
+  sensor_interval       0         0        
+  sensor_plugin         -1 
+
+B: body-dof matrix
+------------------------------
+ xxxxxxxxxxxxxxxxxxxxxxxxxxxx |
+ xxxxxxxxx                    |
+ xxxxxx                       |
+ xxxxxxx                      |
+ xxxxxx x                     |
+ xxxxxx  x                    |
+          xxxxxx              |
+                xxxxxx        |
+                      xxxxxx  |
+                            x |
+                            x |
+------------------------------
+
+B_ROWNNZ
+  28 9 6 7 7 7 6 6 6 1 1
+
+B_ROWADR
+  0 28 37 43 50 57 64 70 76 82 83
+
+B_COLIND
+  0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 0 1 2 3 4 5 6 0 1 2 3 4 5 7 0 1 2 3 4 5 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 27
+
+M: reduced inertia matrix
+------------------------------
+ x                            |
+ xx                           |
+ xxx                          |
+ xxxx                         |
+ xxxxx                        |
+ xxxxxx                       |
+ xxxxxxx                      |
+ xxxxxx x                     |
+ xxxxxx  x                    |
+          x                   |
+           x                  |
+            x                 |
+             x                |
+              x               |
+               x              |
+                x             |
+                 x            |
+                  x           |
+                   x          |
+                    x         |
+                     x        |
+                      x       |
+                       x      |
+                        x     |
+                         x    |
+                          x   |
+                           x  |
+                            x |
+------------------------------
+
+M_ROWNNZ
+  1 2 3 4 5 6 7 7 7 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+
+M_ROWADR
+  0 1 3 6 10 15 21 28 35 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60
+
+M_COLIND
+  0 0 1 0 1 2 0 1 2 3 0 1 2 3 4 0 1 2 3 4 5 0 1 2 3 4 5 6 0 1 2 3 4 5 7 0 1 2 3 4 5 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27
+
+MAPM2M
+  0 2 1 5 4 3 9 8 7 6 14 13 12 11 10 20 19 18 17 16 15 27 26 25 24 23 22 21 34 33 32 31 30 29 28 41 40 39 38 37 36 35 42 43 45 48 52 57 63 64 66 69 73 78 84 85 87 90 94 99 105
+
+D: dof-dof matrix
+------------------------------
+ Dxxxxxxxx                    |
+ xDxxxxxxx                    |
+ xxDxxxxxx                    |
+ xxxDxxxxx                    |
+ xxxxDxxxx                    |
+ xxxxxDxxx                    |
+ xxxxxxD                      |
+ xxxxxx D                     |
+ xxxxxx  D                    |
+          Dxxxxx              |
+          xDxxxx              |
+          xxDxxx              |
+          xxxDxx              |
+          xxxxDx              |
+          xxxxxD              |
+                Dxxxxx        |
+                xDxxxx        |
+                xxDxxx        |
+                xxxDxx        |
+                xxxxDx        |
+                xxxxxD        |
+                      Dxxxxx  |
+                      xDxxxx  |
+                      xxDxxx  |
+                      xxxDxx  |
+                      xxxxDx  |
+                      xxxxxD  |
+                            D |
+------------------------------
+
+D_ROWNNZ
+  9 9 9 9 9 9 7 7 7 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 6 1
+
+D_ROWADR
+  0 9 18 27 36 45 54 61 68 75 81 87 93 99 105 111 117 123 129 135 141 147 153 159 165 171 177 183
+
+D_COLIND
+  0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 6 7 8 0 1 2 3 4 5 6 0 1 2 3 4 5 7 0 1 2 3 4 5 8 9 10 11 12 13 14 9 10 11 12 13 14 9 10 11 12 13 14 9 10 11 12 13 14 9 10 11 12 13 14 9 10 11 12 13 14 15 16 17 18 19 20 15 16 17 18 19 20 15 16 17 18 19 20 15 16 17 18 19 20 15 16 17 18 19 20 15 16 17 18 19 20 21 22 23 24 25 26 21 22 23 24 25 26 21 22 23 24 25 26 21 22 23 24 25 26 21 22 23 24 25 26 21 22 23 24 25 26 27
+
+MAPM2D
+  0 1 3 6 10 15 21 28 35 1 2 4 7 11 16 22 29 36 3 4 5 8 12 17 23 30 37 6 7 8 9 13 18 24 31 38 10 11 12 13 14 19 25 32 39 15 16 17 18 19 20 26 33 40 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 -1 -1 -1 -1 -1 -1 43 -1 -1 -1 -1 -1 -1 44 -1 -1 -1 -1 -1 -1 45 -1 -1 -1 -1 -1 -1 46 -1 -1 -1 -1 -1 -1 47 48 -1 -1 -1 -1 -1 -1 49 -1 -1 -1 -1 -1 -1 50 -1 -1 -1 -1 -1 -1 51 -1 -1 -1 -1 -1 -1 52 -1 -1 -1 -1 -1 -1 53 54 -1 -1 -1 -1 -1 -1 55 -1 -1 -1 -1 -1 -1 56 -1 -1 -1 -1 -1 -1 57 -1 -1 -1 -1 -1 -1 58 -1 -1 -1 -1 -1 -1 59 60
+
+MAPD2M
+  0 9 10 18 19 20 27 28 29 30 36 37 38 39 40 45 46 47 48 49 50 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 82 89 96 103 110 111 118 125 132 139 146 147 154 161 168 175 182 183
+
+
+SIGNATURE
+  10176529359705736406
+
+BVH:
+  id      depth   nodeid  child[0]  child[1]
+  0       0       -1       1         4
+  1       1       -1       2         3
+  2       2        2      -1        -1
+  3       2        0      -1        -1
+  4       1       -1       5         6
+  5       2        4      -1        -1
+  6       2       -1       7         8
+  7       3        1      -1        -1
+  8       3        3      -1        -1
+  9       0       -1       1         2
+  10      1        7      -1        -1
+  11      1       -1       3         4
+  12      2        5      -1        -1
+  13      2        6      -1        -1
+  14      0        8      -1        -1
+  15      0        9      -1        -1
+  16      0        11     -1        -1
+  17      0       -1       1         2
+  18      1        13     -1        -1
+  19      1       -1       3         4
+  20      2        15     -1        -1
+  21      2        14     -1        -1
+  22      0        16     -1        -1
+  23      0        17     -1        -1
+  24      0        18     -1        -1
+  25      0        19     -1        -1
+  26      0        20     -1        -1
+

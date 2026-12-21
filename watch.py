@@ -1,0 +1,671 @@
+"""Watch the robot play live, trigger discovered skills, or replay recorded movements."""
+
+from __future__ import annotations
+
+import argparse
+from collections import deque
+import json
+import time
+from pathlib import Path
+
+import mujoco
+import mujoco.viewer
+import numpy as np
+import torch
+
+from blind_env import BlindRobotEnv
+from dreamer_bald import DiscreteWorldModel, LatentActorCritic, SkillActorCritic
+from env import make_playpen_env
+from immortal_shout import (
+    AdaptiveRecursiveWorldModel,
+    ClosedLoopGoalActor,
+    InfoValueCritic,
+    LifelongFlashbackMemory,
+    LiveHierarchyState,
+    QuasimetricCritic,
+    plan_recursive_hierarchy,
+)
+from metra import SquashedGaussianActor, make_canonical_skills
+from open_ended_mpc import (
+    GoalActorCritic,
+    RecurrentEnsembleWM,
+    SkillLibrary,
+    cosine_dist,
+    plan_mppi_cem,
+    symlog,
+)
+from train import ActorCritic, RunningMeanStd
+
+
+def replay_museum(
+    museum_dir: Path,
+    speed: float = 1.0,
+    clip_filter: int | None = None,
+) -> None:
+    """Replay permanently archived movement clips from `<save_dir>/movements/`."""
+    index_path = museum_dir / "index.json"
+    if not index_path.exists():
+        raise FileNotFoundError(f"Movement Museum index not found: {index_path}")
+
+    catalog = json.loads(index_path.read_text(encoding="utf-8"))
+    robot = catalog.get("robot", "humanoid_open")
+    entries = catalog.get("entries", [])
+    if clip_filter is not None:
+        entries = [e for e in entries if e["clip_id"] == clip_filter]
+    if not entries:
+        raise ValueError(f"No movement clips found in {museum_dir}")
+
+    env = BlindRobotEnv(robot=robot, randomize_reset=False)
+    root_name = env._root_name
+    dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, speed)
+
+    print(
+        f"Loaded Movement Museum from {museum_dir} ({len(entries)} clips, "
+        f"records={catalog.get('records', {})})"
+    )
+
+    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+        viewer.cam.lookat[:] = [0.0, 0.0, 0.15]
+        viewer.cam.distance = 3.4
+        viewer.cam.elevation = -28.0
+        viewer.cam.azimuth = 90.0
+
+        idx = 0
+        while viewer.is_running():
+            e = entries[idx]
+            clip_data = np.load(museum_dir / e["file"], allow_pickle=False)
+            qpos_seq = clip_data["qpos"]
+            m = e.get("metrics", {})
+            print(
+                f"\n=== Museum Clip #{e['clip_id']} ({idx + 1}/{len(entries)}) | "
+                f"{e['reason']} | step {e['step']:,} | mode={e['mode']} ===\n"
+                f"    frames={len(qpos_seq)} | metrics={m}"
+            )
+            for frame_qpos in qpos_seq:
+                if not viewer.is_running():
+                    break
+                t0 = time.perf_counter()
+                env.data.qpos[:] = frame_qpos
+                env.data.qvel[:] = 0.0
+                mujoco.mj_forward(env.model, env.data)
+                viewer.cam.lookat[0] = float(env.data.body(root_name).xpos[0])
+                viewer.cam.lookat[1] = float(env.data.body(root_name).xpos[1])
+                viewer.sync()
+                elapsed = time.perf_counter() - t0
+                if elapsed < dt:
+                    time.sleep(dt - elapsed)
+
+            pause_end = time.perf_counter() + 0.6
+            while viewer.is_running() and time.perf_counter() < pause_end:
+                viewer.sync()
+                time.sleep(0.05)
+
+            idx = (idx + 1) % len(entries)
+
+
+def replay_highlights(
+    highlights_path: Path,
+    speed: float = 1.0,
+    chronological: bool = False,
+) -> None:
+    """Replay recorded historical training highlight trajectories in the 3D viewer."""
+    if not highlights_path.exists():
+        raise FileNotFoundError(f"Highlights file not found: {highlights_path}")
+
+    bundle = np.load(highlights_path, allow_pickle=False)
+    meta = json.loads(str(bundle["metadata_json"]))
+    robot = meta[0].get("robot", "rover") if meta else "humanoid"
+    clips = [(m, bundle[f"qpos_{m['index']}"]) for m in meta]
+    if chronological:
+        clips.sort(key=lambda c: c[0]["step"])
+
+    env = make_playpen_env(robot=robot, randomize_reset=False)
+    dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, speed)
+
+    print(
+        f"Loaded {len(clips)} training highlights from {highlights_path} "
+        f"({'chronological' if chronological else 'best-first'}, {speed:.2f}x speed)"
+    )
+
+    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+        viewer.cam.lookat[:] = [0.0, 0.0, 0.1]
+        viewer.cam.distance = 3.8
+        viewer.cam.elevation = -32.0
+        viewer.cam.azimuth = 90.0
+
+        clip_idx = 0
+        while viewer.is_running():
+            m, qpos_seq = clips[clip_idx]
+            if "max_head_z" in m:
+                stats = (
+                    f"pain={m.get('ep_pain', 0):.1f} | headZ={m.get('max_head_z', 0):.2f}m | "
+                    f"dist={m.get('travel_dist', 0):.2f}m | spd={m.get('max_speed', 0):.2f}m/s | "
+                    f"rolled={int(m.get('rolled_over', 0))} | air={int(m.get('air_steps', 0))}"
+                )
+            else:
+                stats = (
+                    f"pain={m.get('ep_pain', 0):.2f} | toys={int(m.get('ep_toy_interactions', 0))} | "
+                    f"ball={m.get('ball_disp', 0):.2f}m | cube={m.get('cube_disp', 0):.2f}m | "
+                    f"tipped={int(m.get('pillar_tipped', 0))} | lever={m.get('lever_max_angle', 0):.2f}r"
+                )
+            print(
+                f"\n=== Highlight #{clip_idx + 1}/{len(clips)} | "
+                f"train step {m['step']:,} | score {m['score']:.2f} ===\n"
+                f"    {stats}"
+            )
+
+            for frame_qpos in qpos_seq:
+                if not viewer.is_running():
+                    break
+                t0 = time.perf_counter()
+                env.data.qpos[:] = frame_qpos
+                env.data.qvel[:] = 0.0
+                mujoco.mj_forward(env.model, env.data)
+                if robot == "humanoid_open":
+                    viewer.cam.lookat[0] = float(env.data.body("pelvis").xpos[0])
+                    viewer.cam.lookat[1] = float(env.data.body("pelvis").xpos[1])
+                viewer.sync()
+                elapsed = time.perf_counter() - t0
+                if elapsed < dt:
+                    time.sleep(dt - elapsed)
+
+            pause_end = time.perf_counter() + 0.6
+            while viewer.is_running() and time.perf_counter() < pause_end:
+                viewer.sync()
+                time.sleep(0.05)
+
+            clip_idx = (clip_idx + 1) % len(clips)
+
+
+def run_live_open_ended(args: argparse.Namespace, ckpt: dict) -> None:
+    """Interactive live viewer for `open_ended_mpc` (supports poking, skill triggering, & live GPU-MPC)."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    robot = args.robot or ckpt.get("robot", "humanoid_open")
+    noise = args.sensor_noise if args.sensor_noise is not None else float(ckpt.get("sensor_noise", 0.0))
+    pain_limit = ckpt.get("pain_limit", None)
+
+    env = BlindRobotEnv(robot=robot, max_steps=args.max_steps, sensor_noise=noise, randomize_reset=True)
+    wm = RecurrentEnsembleWM(
+        obs_dim=ckpt["obs_dim"],
+        act_dim=ckpt["act_dim"],
+        modality_slices=env.modality_slices,
+        deter_dim=ckpt["deter_dim"],
+        hidden=ckpt["hidden"],
+        num_models=ckpt["ensemble_size"],
+    ).to(device)
+    wm.load_state_dict(ckpt["wm"])
+    wm.eval()
+
+    goal_dim = ckpt["obs_dim"] - ckpt["act_dim"]
+    goal_ac = GoalActorCritic(ckpt["deter_dim"], goal_dim, ckpt["act_dim"], hidden=ckpt["hidden"]).to(device)
+    goal_ac.load_state_dict(ckpt["goal_ac"])
+    goal_ac.eval()
+
+    obs_rms = RunningMeanStd(shape=(ckpt["obs_dim"],))
+    obs_rms.load_state_dict(ckpt["obs_rms"])
+
+    skill_lib = SkillLibrary(modality_slices=env.modality_slices)
+    skill_lib.load_state_dict(ckpt.get("skills", []))
+    if len(skill_lib) > 0:
+        skill_lib.refresh_goal_embeddings(wm, obs_rms, device)
+    n_skills = len(skill_lib)
+
+    print(
+        f"Loaded Open-Ended Blind Explorer ({robot}) on {device} | step={ckpt.get('step', '?'):,} | "
+        f"discovered_skills={n_skills} (graph_conn={skill_lib.graph_connectivity_pct():.0f}%) | "
+        f"noise={noise} | pain_limit={pain_limit}"
+    )
+    for s in skill_lib.skills:
+        bc = s.get("best_cost", 1e6)
+        cost_str = f"{bc:.0f}" if bc < 5e5 else "unlinked"
+        print(
+            f"  Skill #{s['id']:2d} (step {s['discovered_step']:,}): "
+            f"att={s['attempts']} succ={s['successes']} comp={s['competence']:.2f} cost={cost_str} | "
+            f"obs={s.get('observer', {})}"
+        )
+
+    obs, _ = env.reset()
+    dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+    def _pick_skill(ep_num: int) -> int | None:
+        if args.explore or n_skills <= 1:
+            return None
+        if args.skill is not None:
+            return max(0, min(args.skill, n_skills - 1))
+        # Cycle discovered skills 1..M-1 by default
+        return 1 + ((ep_num - 1) % (n_skills - 1))
+
+    ep = 1
+    active_sk = _pick_skill(ep)
+    h_cur = wm.init_hidden(1, device)
+    prev_act = torch.zeros(1, env.action_space.shape[0], device=device)
+    prev_knots = None
+    queued: list[np.ndarray] = []
+    leg_visited: set[int] = {0}
+    cur_wp: int | None = None
+    hop_steps = 0
+
+    if active_sk is not None:
+        print(f"\n>>> Live GPU-MPC targeting Skill #{active_sk}/{n_skills - 1}")
+    else:
+        print("\n>>> Live GPU-MPC in Pure BALD Scientist Mode (poke/push robot with Ctrl+Right-drag!)")
+
+    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+        viewer.cam.lookat[:] = [0.0, 0.0, 0.15]
+        viewer.cam.distance = 3.4
+        viewer.cam.elevation = -28.0
+        viewer.cam.azimuth = 90.0
+
+        while viewer.is_running():
+            t0 = time.perf_counter()
+            obs_sym = symlog(torch.as_tensor(obs_rms.normalize(obs[None, :]), dtype=torch.float32, device=device))
+            with torch.no_grad():
+                h_cur = wm.advance_hidden(h_cur, obs_sym, prev_act)
+                if active_sk is not None and n_skills > 1:
+                    g_cur = wm.belief_descriptor(h_cur)
+                    dists = cosine_dist(g_cur, skill_lib.goal_embeddings()).cpu().numpy()
+                    newly = {
+                        k for k in range(n_skills)
+                        if dists[k] <= skill_lib.reach_radius(k) and k not in leg_visited
+                    }
+                    if newly:
+                        leg_visited |= newly
+                        queued.clear()
+                    hop_steps += 1
+                    if hop_steps > 60 and active_sk not in leg_visited:
+                        leg_visited = {int(np.argmin(dists))}
+                        hop_steps = 0
+                        queued.clear()
+
+                if not queued:
+                    if active_sk is None:
+                        p_mode, t_goal = "bald", None
+                    else:
+                        p_mode = "skill"
+                        g_cur = wm.belief_descriptor(h_cur)
+                        wp_sk = skill_lib.current_waypoint(
+                            g_cur[0], active_sk, shortcut_probe=False, visited=leg_visited
+                        )
+                        if wp_sk != cur_wp:
+                            cur_wp = wp_sk
+                            hop_steps = 0
+                            if wp_sk != active_sk:
+                                print(f"  [multi-hop] Waypoint Skill #{wp_sk} -> Target Skill #{active_sk}")
+                        t_goal = skill_lib.goal_embeddings()[wp_sk : wp_sk + 1]
+                    hold_a = torch.as_tensor(obs[-env._n_act :][None, :], dtype=torch.float32, device=device)
+                    plan_seq, prev_knots, _, _ = plan_mppi_cem(
+                        wm=wm,
+                        goal_ac=goal_ac,
+                        h_cur=h_cur,
+                        obs_cur_symlog=obs_sym,
+                        mode=p_mode,
+                        target_goal=t_goal,
+                        pain_limit=pain_limit,
+                        prev_knots=prev_knots,
+                        n_plan=512,
+                        horizon=20,
+                        cem_iters=2,
+                        hold_action=hold_a,
+                    )
+                    queued.extend([plan_seq[0].cpu().numpy(), plan_seq[1].cpu().numpy()])
+                action = queued.pop(0)
+
+            obs, _, terminated, truncated, info = env.step(action)
+            prev_act = torch.as_tensor(action, dtype=torch.float32, device=device).unsqueeze(0)
+            viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
+            viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
+            viewer.sync()
+
+            if terminated or truncated:
+                m = info.get("episode_metrics", {})
+                print(
+                    f"Episode {ep} | rot={m.get('max_rot_deg', 0):.0f}d | "
+                    f"headZ={m.get('max_head_z', 0):.2f}m | dist={m.get('travel_dist', 0):.2f}m | "
+                    f"rolled={int(m.get('rolled_over', 0))} | pkPain={m.get('ep_peak_pain', 0):.2f}"
+                )
+                ep += 1
+                obs, _ = env.reset()
+                h_cur = wm.init_hidden(1, device)
+                prev_act.zero_()
+                prev_knots = None
+                queued.clear()
+                leg_visited = {0}
+                cur_wp = None
+                hop_steps = 0
+                active_sk = _pick_skill(ep)
+                if active_sk is not None:
+                    print(f"\n>>> Live GPU-MPC targeting Skill #{active_sk}/{n_skills - 1}")
+
+            elapsed = time.perf_counter() - t0
+            if elapsed < dt:
+                time.sleep(dt - elapsed)
+
+
+def run_live_immortal(args: argparse.Namespace, ckpt: dict) -> None:
+    """Interactive zero-reset live viewer for `immortal_shout` (wakes up mid-motion from hibernation!)."""
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    robot = args.robot or ckpt.get("robot", "humanoid_open")
+    noise = args.sensor_noise if args.sensor_noise is not None else float(ckpt.get("sensor_noise", 0.0))
+
+    env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+    wm = AdaptiveRecursiveWorldModel(
+        obs_dim=ckpt["obs_dim"],
+        act_dim=ckpt["act_dim"],
+        modality_slices=env.modality_slices,
+        d_model=ckpt["d_model"],
+        d_shout=ckpt["d_shout"],
+        num_models=ckpt["ensemble_size"],
+        max_higher_levels=ckpt.get("max_higher_levels", 6),
+    ).to(device)
+    wm.ensure_num_higher_levels(int(ckpt.get("num_higher_levels", 1)), device)
+    wm.load_state_dict(ckpt["wm"], strict=False)
+    wm.eval()
+
+    q_critic = QuasimetricCritic(d_model=ckpt["d_model"]).to(device)
+    q_critic.load_state_dict(ckpt["q_critic"], strict=False)
+    q_critic.eval()
+
+    info_critic = InfoValueCritic(d_model=ckpt["d_model"]).to(device)
+    if "info_critic" in ckpt:
+        info_critic.load_state_dict(ckpt["info_critic"], strict=False)
+    info_critic.eval()
+
+    actor = ClosedLoopGoalActor(d_model=ckpt["d_model"], act_dim=ckpt["act_dim"], hidden=ckpt["d_model"]).to(device)
+    actor.load_state_dict(ckpt["actor"], strict=False)
+    actor.eval()
+
+    obs_rms = RunningMeanStd(shape=(ckpt["obs_dim"],))
+    obs_rms.load_state_dict(ckpt["obs_rms"])
+
+    memory = LifelongFlashbackMemory(obs_dim=ckpt["obs_dim"], act_dim=ckpt["act_dim"], d_model=ckpt["d_model"])
+    memory.load_state_dict(ckpt["memory"])
+    live_hier = LiveHierarchyState(wm, device)
+    if "live_hier" in ckpt:
+        live_hier.load_state_dict(ckpt["live_hier"], wm)
+
+    obs_perm = np.asarray(ckpt.get("obs_perm", np.arange(ckpt["obs_dim"])), dtype=np.int64)
+    act_perm = np.asarray(ckpt.get("act_perm", np.arange(ckpt["act_dim"])), dtype=np.int64)
+    act_inv_perm = np.argsort(act_perm).astype(np.int64)
+
+    if "physics_snapshot" in ckpt:
+        obs = env.set_physics_snapshot(ckpt["physics_snapshot"])[obs_perm]
+        h0_cur = ckpt.get("h0_cur", ckpt["z_cur"]).to(device)
+        z_cur = ckpt["z_cur"].to(device)
+        prev_act = ckpt["prev_act"].to(device)
+    else:
+        obs_raw, _ = env.reset()
+        obs = obs_raw[obs_perm]
+        h0_cur = wm.init_level0(1, device)
+        z_cur = torch.nn.functional.layer_norm(h0_cur, (ckpt["d_model"],))
+        prev_act = torch.zeros(1, ckpt["act_dim"], device=device)
+
+    n_fb = len(memory.flashbacks)
+    cov_fb = sum(1 for fb in memory.flashbacks if fb.get("covered", False))
+    print(
+        f"Woke IMMORTAL Explorer ({robot}) on {device} at step {ckpt.get('step', '?'):,} (0 reset!) | "
+        f"recursive_levels={wm.total_levels} | flashbacks={n_fb} (covered={cov_fb}) | "
+        f"regimes={len(ckpt.get('discovered_regimes', []))}"
+    )
+    for i, fb in enumerate(memory.flashbacks[:20]):
+        print(
+            f"  Flashback #{i:2d} (step {fb['step']:,}): "
+            f"cov={fb.get('covered', False)} u={fb.get('unresolved_u', 0):.3f} | obs={fb.get('observer', {})}"
+        )
+
+    dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+    queued: list[np.ndarray] = []
+    prev_plan = None
+    z_hist: deque[torch.Tensor] = deque(maxlen=64)
+    active_idx: int | None = (
+        max(0, min(args.skill, n_fb - 1)) if (args.skill is not None and n_fb > 0) else None
+    )
+    hold_counter = 0
+
+    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+        viewer.cam.lookat[:] = env.data.body(env._root_name).xpos
+        viewer.cam.lookat[2] = 0.20
+        viewer.cam.distance = 3.2
+        viewer.cam.elevation = -25.0
+        viewer.cam.azimuth = 90.0
+
+        while viewer.is_running():
+            t0 = time.perf_counter()
+            obs_sym = symlog(torch.as_tensor(obs_rms.normalize(obs[None]), dtype=torch.float32, device=device))
+            with torch.no_grad():
+                h0_cur, z_cur = wm.advance_level0_raw(h0_cur, obs_sym, prev_act)
+                z_hist.append(z_cur.squeeze(0))
+                hold_counter += 1
+                if not queued:
+                    _, fb_acts = memory.query_precursor_flashbacks(z_cur, 18, top_k=3)
+                    user_goal = (
+                        memory.flashbacks[active_idx]["target_z"].to(device).unsqueeze(0)
+                        if (args.skill is not None and active_idx is not None and active_idx < n_fb)
+                        else None
+                    )
+                    mem_goal = None
+                    mem_pot = 0.0
+                    if user_goal is None and not args.explore and n_fb > 0:
+                        if hold_counter >= 90 or active_idx is None:
+                            hold_counter = 0
+                            uncov = [i for i, fb in enumerate(memory.flashbacks) if not fb.get("covered", False)]
+                            pool = uncov if uncov else list(range(n_fb))
+                            active_idx = int(np.random.choice(pool))
+                        fb_t = memory.flashbacks[active_idx]
+                        mem_goal = fb_t["target_z"].to(device).unsqueeze(0)
+                        d_fb = float(q_critic(z_cur, mem_goal).item())
+                        mem_pot = (
+                            (fb_t.get("v_info", 0.5) + fb_t.get("unresolved_u", 0.2))
+                            * fb_t.get("rarity", 1.0)
+                            * float(np.exp(-0.03 * min(d_fb, 65.0)))
+                        )
+                    cov_ts = [fb["target_z"] for fb in memory.flashbacks if fb.get("covered", False)]
+                    cov_bank = torch.stack(cov_ts[:64], dim=0).to(device) if len(cov_ts) >= 4 else None
+                    plan_h, _, _ = plan_recursive_hierarchy(
+                        wm=wm,
+                        live_hier=live_hier,
+                        q_critic=q_critic,
+                        info_critic=info_critic,
+                        actor=actor,
+                        z_cur=z_cur,
+                        obs_cur_sym=obs_sym,
+                        hold_action=prev_act,
+                        memory_frontier_goal=mem_goal,
+                        memory_frontier_pot=mem_pot,
+                        flashback_acts=fb_acts,
+                        prev_plan=prev_plan,
+                        user_override_goal=user_goal,
+                        cov_z_bank=cov_bank,
+                        n_plan=384,
+                        horizon=18,
+                    )
+                    prev_plan = plan_h
+                    queued.extend([plan_h[0].cpu().numpy(), plan_h[1].cpu().numpy()])
+                action = queued.pop(0)
+                act_t = torch.as_tensor(action[None], dtype=torch.float32, device=device)
+                K = wm.num_models
+                _, p_next_k = wm.predict_level0_ensemble(
+                    z_cur.unsqueeze(0).expand(K, 1, ckpt["d_model"]),
+                    act_t.unsqueeze(0).expand(K, 1, ckpt["act_dim"]),
+                    obs_sym.unsqueeze(0).expand(K, 1, ckpt["obs_dim"]),
+                )
+                p_next_m = (wm.level0_posterior().view(K, 1, 1) * p_next_k.float()).sum(dim=0)
+
+            obs_raw, _, _, _, _ = env.step(action[act_inv_perm])
+            obs = obs_raw[obs_perm]
+            with torch.no_grad():
+                n_sym = symlog(torch.as_tensor(obs_rms.normalize(obs[None]), dtype=torch.float32, device=device))
+                s0_v, s0_m = wm.compute_level0_shout(p_next_m, n_sym, update_ema=False)
+                live_hier.step_live(wm, z_cur, s0_v, float(s0_m.item()), act_t)
+            prev_act = act_t
+            viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
+            viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
+            viewer.sync()
+
+            elapsed = time.perf_counter() - t0
+            if elapsed < dt:
+                time.sleep(dt - elapsed)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Watch the robot live, trigger skills, or replay movements.")
+    parser.add_argument("--robot", choices=["humanoid_open", "humanoid", "rover", "snake"], default=None)
+    parser.add_argument("--checkpoint", type=str, default="checkpoints_open_ended_v2/latest.pt")
+    parser.add_argument("--museum", type=str, default=None, help="Path to movements/ directory to replay archived discoveries")
+    parser.add_argument("--clip", type=int, default=None, help="Replay a single clip_id from Movement Museum")
+    parser.add_argument("--highlights", type=str, default=None, help="Path to legacy highlights.npz")
+    parser.add_argument("--chronological", action="store_true")
+    parser.add_argument("--speed", type=float, default=1.0)
+    parser.add_argument("--skill", type=int, default=None, help="Trigger a specific discovered skill ID")
+    parser.add_argument("--cycle-skills", action="store_true", help="Cycle through all discovered skills")
+    parser.add_argument("--explore", action="store_true", help="Run live BALD Scientist exploration mode")
+    parser.add_argument("--sensor-noise", type=float, default=None, help="Override sensor noise during live watch")
+    parser.add_argument("--random", action="store_true")
+    parser.add_argument("--stochastic", action="store_true")
+    parser.add_argument("--max-steps", type=int, default=400)
+    args = parser.parse_args()
+
+    if args.museum is not None:
+        replay_museum(Path(args.museum), speed=args.speed, clip_filter=args.clip)
+        return
+
+    if args.highlights is not None:
+        replay_highlights(Path(args.highlights), speed=args.speed, chronological=args.chronological)
+        return
+
+    ckpt = None
+    if not args.random and Path(args.checkpoint).exists():
+        ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+
+    if ckpt is not None and ckpt.get("algo") == "immortal_shout":
+        run_live_immortal(args, ckpt)
+        return
+
+    if ckpt is not None and ckpt.get("algo") in ("open_ended_mpc", "open_ended_mpc_v2"):
+        run_live_open_ended(args, ckpt)
+        return
+
+    robot = args.robot or (ckpt.get("robot", "rover") if ckpt is not None else "humanoid_open")
+    env = make_playpen_env(robot=robot, max_steps=args.max_steps, randomize_reset=True)
+    obs_dim = int(env.observation_space.shape[0])
+
+    policy = None
+    wm = None
+    latent_ac = None
+    skill_ac = None
+    metra_actor = None
+    metra_skills = None
+    num_skills = 0
+    obs_rms = None
+    if ckpt is not None:
+        obs_rms = RunningMeanStd(shape=(obs_dim,))
+        obs_rms.load_state_dict(ckpt["obs_rms"])
+        if ckpt.get("algo") == "metra":
+            skill_dim = int(ckpt["skill_dim"])
+            metra_actor = SquashedGaussianActor(
+                ckpt["obs_dim"], skill_dim, ckpt["act_dim"], hidden=ckpt["hidden"]
+            )
+            metra_actor.load_state_dict(ckpt["actor"])
+            metra_actor.eval()
+            metra_skills = ckpt.get("canonical_skills", make_canonical_skills(skill_dim))
+            num_skills = len(metra_skills)
+            print(f"Loaded METRA {robot} checkpoint ({num_skills} canonical skills)")
+        elif ckpt.get("algo") == "dreamer_bald":
+            wm = DiscreteWorldModel(
+                obs_dim=ckpt["obs_dim"],
+                act_dim=ckpt["act_dim"],
+                deter_dim=ckpt["deter_dim"],
+                n_stoch=ckpt["n_stoch"],
+                n_classes=ckpt["n_classes"],
+                num_models=ckpt["ensemble_size"],
+                hidden=ckpt["hidden"],
+            )
+            wm.load_state_dict(ckpt["wm"])
+            wm.eval()
+            latent_ac = LatentActorCritic(wm.feat_dim, ckpt["act_dim"], hidden=ckpt["hidden"])
+            latent_ac.load_state_dict(ckpt["ac"])
+            latent_ac.eval()
+            if "skill_ac" in ckpt and ckpt["skill_ac"] is not None:
+                num_skills = int(ckpt["num_skills"])
+                skill_ac = SkillActorCritic(wm.feat_dim, num_skills, ckpt["act_dim"], hidden=ckpt["hidden"])
+                skill_ac.load_state_dict(ckpt["skill_ac"])
+                skill_ac.eval()
+        else:
+            policy = ActorCritic(ckpt["obs_dim"], ckpt["act_dim"], hidden=ckpt["hidden"])
+            policy.load_state_dict(ckpt["policy"])
+            policy.eval()
+    else:
+        print(f"Running random {robot} exploration policy.")
+
+    obs, _ = env.reset()
+    dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+    h_cur = z_cur = prev_act_cur = None
+    if wm is not None:
+        h_cur, z_cur = wm.init_state(1, torch.device("cpu"))
+        prev_act_cur = torch.zeros(1, env.action_space.shape[0])
+
+    with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+        viewer.cam.lookat[:] = [0.0, 0.0, 0.1]
+        viewer.cam.distance = 3.8
+        viewer.cam.elevation = -32.0
+        viewer.cam.azimuth = 90.0
+
+        ep = 1
+        active_skill = (
+            (args.skill % num_skills)
+            if (args.skill is not None and num_skills > 0)
+            else (0 if ((args.cycle_skills or metra_actor is not None) and num_skills > 0) else None)
+        )
+        while viewer.is_running():
+            t0 = time.perf_counter()
+            if metra_actor is not None and metra_skills is not None:
+                obs_n = torch.as_tensor(obs_rms.normalize(obs), dtype=torch.float32).unsqueeze(0)
+                z_t = torch.as_tensor(metra_skills[active_skill], dtype=torch.float32).unsqueeze(0)
+                with torch.no_grad():
+                    act_t, _ = metra_actor.sample(obs_n, z_t, deterministic=not args.stochastic)
+                action = np.clip(act_t.squeeze(0).numpy(), -1.0, 1.0)
+            elif wm is not None and latent_ac is not None:
+                obs_n = torch.as_tensor(obs_rms.normalize(obs), dtype=torch.float32).unsqueeze(0)
+                with torch.no_grad():
+                    h_cur, z_cur, _, _ = wm.observe_step(h_cur, z_cur, prev_act_cur, obs_n)
+                    feat = torch.cat([h_cur, z_cur], dim=-1)
+                    if active_skill is not None and skill_ac is not None:
+                        sk_t = torch.tensor([active_skill], dtype=torch.long)
+                        act_t, _, _ = skill_ac.act(feat, sk_t, deterministic=not args.stochastic)
+                    else:
+                        act_t, _, _ = latent_ac.act(feat, deterministic=not args.stochastic)
+                    prev_act_cur = act_t
+                action = np.clip(act_t.squeeze(0).numpy(), -1.0, 1.0)
+            elif policy is None:
+                action = env.action_space.sample()
+            else:
+                obs_n = torch.as_tensor(obs_rms.normalize(obs), dtype=torch.float32).unsqueeze(0)
+                with torch.no_grad():
+                    if args.stochastic:
+                        act_t, _, _, _, _ = policy.get_action_and_value(obs_n)
+                    else:
+                        act_t = policy.act_deterministic(obs_n)
+                action = np.clip(act_t.squeeze(0).numpy(), -1.0, 1.0)
+
+            obs, _, terminated, truncated, info = env.step(action)
+            if robot == "humanoid_open":
+                viewer.cam.lookat[0] = float(env.data.body("pelvis").xpos[0])
+                viewer.cam.lookat[1] = float(env.data.body("pelvis").xpos[1])
+            viewer.sync()
+
+            if terminated or truncated:
+                ep += 1
+                obs, _ = env.reset()
+                if wm is not None:
+                    h_cur, z_cur = wm.init_state(1, torch.device("cpu"))
+                    prev_act_cur.zero_()
+                if (args.cycle_skills or (metra_actor is not None and args.skill is None)) and num_skills > 0:
+                    active_skill = (ep - 1) % num_skills
+
+            elapsed = time.perf_counter() - t0
+            if elapsed < dt:
+                time.sleep(dt - elapsed)
+
+
+if __name__ == "__main__":
+    main()
