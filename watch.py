@@ -536,6 +536,128 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
+    if ckpt is not None and ckpt.get("algo") == "funnel_hnsw_atlas":
+        from atlas_builder import AtlasBrain
+        from compose_trajectories import compose_fun_routine, print_atlas_summary, route_hnsw_shortest_path
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        robot = args.robot or ckpt.get("robot", "humanoid_open")
+        noise = args.sensor_noise if args.sensor_noise is not None else float(ckpt.get("sensor_noise", 0.02))
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+
+        brain = AtlasBrain(ckpt["obs_dim"], ckpt["act_dim"], ckpt["d_model"]).to(device)
+        brain.load_state_dict(ckpt["brain"])
+        brain.eval()
+        rms = RunningMeanStd((ckpt["obs_dim"],))
+        rms.load_state_dict(ckpt["obs_rms"])
+        bundle = {"ckpt": ckpt, "brain": brain, "obs_rms": rms}
+        print_atlas_summary(ckpt)
+
+        nodes = ckpt["nodes"]
+        funnels = [n for n in nodes if n["kind"] == "funnel"]
+        f_ids = [n["id"] for n in funnels]
+        f_z = torch.stack([n["z"] for n in funnels], dim=0).to(device)
+        f_o = torch.stack([n["obs_sym"] for n in funnels], dim=0).to(device)
+        r_cap = float(ckpt.get("r_cap", 2.2))
+
+        top_hub_id = int(max(funnels, key=lambda n: n["empowerment"])["id"])
+        target_id = (
+            max(0, min(args.skill, len(nodes) - 1))
+            if args.skill is not None
+            else top_hub_id
+        )
+        routine = (
+            compose_fun_routine(bundle, start_node=0, num_skills=8, device=device)
+            if args.explore
+            else route_hnsw_shortest_path(ckpt, 0, target_id)
+        )
+        mode_desc = "High-Virtuosity FUN Routine (--explore)" if args.explore else f"Max-Control Hub #{target_id}"
+        print(f"\n>>> Live Closed-Loop Funnel-HNSW Mode: {mode_desc} ({len(routine)} initial hops)")
+
+        obs, _ = env.reset()
+        h_cur = brain.init_hidden(1, device)
+        prev_act = torch.as_tensor(env._neutral_action[None], dtype=torch.float32, device=device)
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+        edge_idx = 0
+        edge_tau = 0
+        sp_cur = None
+
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 2.9
+            viewer.cam.elevation = -25.0
+            viewer.cam.azimuth = 120.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                obs_sym = symlog(torch.as_tensor(rms.normalize(obs[None]), dtype=torch.float32, device=device))
+                with torch.no_grad():
+                    h_cur, z_cur = brain.step_belief(h_cur, obs_sym, prev_act)
+                    if edge_idx < len(routine):
+                        e = routine[edge_idx]
+                        if edge_tau == 0:
+                            sp_cur = (
+                                torch.as_tensor(
+                                    np.asarray(e["knots"]), dtype=torch.float32, device=device
+                                ).unsqueeze(0)
+                                if e["knots"] is not None
+                                else None
+                            )
+                            if sp_cur is not None:
+                                from open_ended_mpc import knots_to_horizon
+                                sp_cur = knots_to_horizon(sp_cur, int(e["horizon"])).squeeze(0)
+                        dst = nodes[e["dst"]]
+                        dst_z = dst["z"].to(device).unsqueeze(0)
+                        dst_o = dst["obs_sym"].to(device).unsqueeze(0)
+                        dst_h = dst["hold_act"].to(device).unsqueeze(0)
+                        fb = brain.stabilizer(z_cur, dst_z)
+                        tr, _ = brain.transit_actor(z_cur, dst_z)
+                        if sp_cur is not None:
+                            if edge_tau < len(sp_cur):
+                                act_t = torch.clamp(sp_cur[edge_tau : edge_tau + 1] + 0.6 * fb, -1.0, 1.0)
+                            else:
+                                act_t = torch.clamp(dst_h + 0.6 * fb, -1.0, 1.0)
+                        else:
+                            d_q_now = float(brain.q_critic(z_cur, dst_z).item())
+                            act_t = torch.clamp(dst_h + fb, -1.0, 1.0) if d_q_now <= r_cap * 1.6 else tr
+                        edge_tau += 1
+                        max_edge_t = max(18, int(e["horizon"]) + 10) if sp_cur is None else int(e["horizon"]) + 14
+                        d_hyb = float(brain.hybrid_sym_distance_matrix(z_cur, obs_sym, dst_z, dst_o, 0.72).item())
+                        if d_hyb <= r_cap * 1.25 or edge_tau >= max_edge_t:
+                            edge_idx += 1
+                            edge_tau = 0
+                            if args.explore and edge_idx >= len(routine):
+                                # Localize current funnel and compose next fun loop continuously!
+                                d_all = brain.hybrid_sym_distance_matrix(z_cur, obs_sym, f_z, f_o, 0.7).squeeze(0)
+                                cur_fid = f_ids[int(torch.argmin(d_all).item())]
+                                routine = compose_fun_routine(bundle, start_node=cur_fid, num_skills=6, device=device)
+                                edge_idx = 0
+                    else:
+                        # Actively hold target hub — and if user pushes robot out of basin, re-route automatically!
+                        hub = nodes[target_id]
+                        hz_t = hub["z"].to(device).unsqueeze(0)
+                        ho_t = hub["obs_sym"].to(device).unsqueeze(0)
+                        hh_t = hub["hold_act"].to(device).unsqueeze(0)
+                        d_hub = float(brain.hybrid_sym_distance_matrix(z_cur, obs_sym, hz_t, ho_t, 0.7).item())
+                        if d_hub > r_cap * 2.2:
+                            d_all = brain.hybrid_sym_distance_matrix(z_cur, obs_sym, f_z, f_o, 0.7).squeeze(0)
+                            cur_fid = f_ids[int(torch.argmin(d_all).item())]
+                            routine = route_hnsw_shortest_path(ckpt, cur_fid, target_id)
+                            edge_idx = 0
+                            edge_tau = 0
+                        act_t = torch.clamp(hh_t + brain.stabilizer(z_cur, hz_t), -1.0, 1.0)
+
+                act_np = act_t.squeeze(0).cpu().numpy()
+                obs, _, _, _, _ = env.step(act_np)
+                prev_act = torch.as_tensor(act_np[None], dtype=torch.float32, device=device)
+                viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
+                viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
+                viewer.cam.lookat[2] = 0.22
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
+
     if ckpt is not None and ckpt.get("algo") == "immortal_shout":
         run_live_immortal(args, ckpt)
         return

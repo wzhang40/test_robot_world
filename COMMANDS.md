@@ -4,7 +4,33 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 
 ---
 
-## 1. Training
+## 0. Phase I: Universal GPU Directed Funnel-HNSW Capabilities Atlas & "Fun" Trajectory Composer *(Fast Laptop GPU Ground-Truth Map)*
+
+Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
+
+```bash
+# 1. Build a noise-verified 5-layer Directed Funnel-HNSW Atlas (~2-4 min on RTX 4070 Laptop GPU!)
+.venv/bin/python atlas_builder.py --robot humanoid_open --num-envs 1024 --waves 80 --save-dir atlas_humanoid_open
+.venv/bin/python atlas_builder.py --robot humanoid      --num-envs 1024 --waves 65 --save-dir atlas_humanoid_toys
+.venv/bin/python atlas_builder.py --robot snake         --num-envs 1024 --waves 65 --save-dir atlas_snake
+.venv/bin/python atlas_builder.py --robot rover         --num-envs 1024 --waves 65 --save-dir atlas_rover
+
+# 2. Compose & closed-loop verify High-Virtuosity ("Fun") choreography, Max-Control hubs, or HNSW Transits (<150 ms query!)
+.venv/bin/python compose_trajectories.py --atlas atlas_humanoid_open/atlas.pt --mode fun --steps 6 --coarticulate --render-filmstrip /tmp/fun_humanoid.png
+.venv/bin/python compose_trajectories.py --atlas atlas_snake/atlas.pt         --mode fun --steps 6 --coarticulate
+.venv/bin/python compose_trajectories.py --atlas atlas_humanoid_toys/atlas.pt --mode max-control --coarticulate
+.venv/bin/python compose_trajectories.py --atlas atlas_humanoid_open/atlas.pt --mode transit --goal 145 --coarticulate
+
+# 3. Watch & interact live in 3D MuJoCo Viewer (poke/push with Ctrl+Right-drag; auto re-localizes & re-routes on HNSW!)
+.venv/bin/python watch.py --checkpoint atlas_humanoid_open/atlas.pt            # Route to & actively hold Max-Control Hub
+.venv/bin/python watch.py --checkpoint atlas_humanoid_open/atlas.pt --explore  # Continuous closed-loop High-Virtuosity ("Fun") routines
+.venv/bin/python watch.py --checkpoint atlas_snake/atlas.pt --explore
+.venv/bin/python watch.py --checkpoint atlas_humanoid_toys/atlas.pt --skill 37 # Route to & hold specific Funnel Node #37
+```
+
+---
+
+## 1. Phase II: Single-Life Autonomous Training
 
 ### A. Immortal Universal Event-Quasimetric Recursive Explorer (`immortal_shout.py` v6) *(Recommended)*
 One single immortal blind robot (`0` resets across its entire existence, **zero sensor/motor wire labels** — invariant even under `--permute-channels` shuffled wires!) with factorized cross-channel slot predictors, **adaptive-depth recursive shout hierarchy** (`Level 0 -> Level 1 -> Level 2 -> ...` with per-level multi-minute `EventRingBuffer`s), **event-latched top-down subgoal commitment**, **Quasimetric Frontier Expansion** $D_{\text{cov}}(\hat{z}) = \min_{c \in \mathcal{C}} d_{\text{quasi}}(c, \hat{z})$, **autonomous `InfoValueCritic`**, **precursor-indexed episodic flashbacks**, **100% imagination-trained closed-loop goal policy**, and **VM-style hibernation snapshots** (`mjSTATE_FULLPHYSICS` + all memories so `--resume` has zero perceived reset).

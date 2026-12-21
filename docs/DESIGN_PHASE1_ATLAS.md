@@ -114,4 +114,40 @@ Operates directly on a saved `atlas.pt` (`\mathcal{G}^*` + closed-loop policy $\
      $$\mathcal{J}_{\text{fun}}(\tau) = \sum_{k=1}^K \Big( \text{Virtuosity}(e_k) + 0.35 \, \min_{j < k} d_{\text{sym}}(v_k, v_j) + 0.25 \, \mathbf{1}_{e_k \in \mathcal{E}_{\text{dyn}}} \, d_{\text{quasi}}(\mathcal{S}_{\text{sink}} \to d_k) - 0.20 \, \text{JunctionMismatch}(e_{k-1}, e_k) \Big)$$
      subject to cumulative noisy reliability $\prod_{k=1}^K p_\pi(e_k) \ge P_{\min}$ (default `0.70` over a 6-skill routine) and ending in a top-quartile empowerment hub $\mathcal{E}(v_K)$.
 4. **Optional Momentum-Stitching Feedback (`--coarticulate`):**
-   - Evaluates the composed routine across `128` parallel `MJWarp` worlds while tuning the handoff switching threshold $r_{\text{switch}} \in [0.8\,r_0, 2.0\,r_0]$ so the robot flows through intermediate hubs without braking to rest; any newly reached extreme landmark $d_{\text{new}}$ that still recovers cleanly is appended back to `atlas.pt`.
+   - Sweeps the handoff switching radius and funnel settle steps across closed-loop noisy rollouts using pure egocentric hop completion, basin hold rate, and execution efficiency (`0` privileged coordinates) so the robot balances momentum flow against intermediate funnel damping.
+
+---
+
+## 4. Implementation Refinements & Empirical 4-Morphology Benchmarks
+
+### A. Four Key Algorithmic Discoveries During Implementation
+1. **Wire-Label-Free Von Holst Efference Subtraction (`AtlasBrain.update_exafference_weights`):**
+   - Without modality labels, raw egocentric sensor distance is dominated by self-commanded joint servo echoes (`smoothed_action`, actuator torque, free-air limb angles), filling early atlases with supine limb poses (`median top_z = 0.083 m`).
+   - Predicting `obs_sym` online via ridge regression from motor history `[1, a_t, a_{t-1}, a_t - a_{t-1}, a_mean_8]` and weighting each channel $i$ by $(1 - R_i^2)^{1.75}$ automatically downweights motor-echo wires (`smoothed_action ~ 0.05`, `proprio ~ 0.45`) and amplifies genuine world/gravity/contact exafference (`vestibular ~ 1.49`, `tactile ~ 1.77`) while remaining **100% invariant to arbitrary wire permutations**.
+2. **Active-Equilibrium Action Search (`Stage B1`) Before Noisy Dwell Verification (`Stage B2`):**
+   - Elevated postures reached mid-climb carry dynamic launch commands that overshoot if held constant. Searching `32` parallel static candidate commands around the arrival action for `14` steps (`0.56 s`) before running independent `32`-world noisy dwell verification (`24` steps = `0.96 s`, $p_{\text{stay}} \ge 0.65$) stabilizes elevated sparse-contact postures (`0.35–0.40 m`) at `92–100%` survival.
+3. **Direct GPU Monte-Carlo Macro-Empowerment & Scale-Free 5-Layer HNSW Spacing (`Stage D`):**
+   - Probing `16` deterministic options x `18` steps on GPU (`option 0` = active hold, `option 1` = passive neutral relaxation measuring potential drift $D_{\text{pot}}(u)$, `options 2..15` = diverse probes measuring pairwise exafferent future spread) takes `~25 ms/wave` and ranks active tipping points above passive floor sinks without coordinates.
+   - Spacing HNSW thresholds geometrically between the 22nd-percentile nearest-neighbor distance $d_{\text{min}}$ and $0.86\,d_{\text{max}}$ consistently produces clean **5-layer HNSW highway pyramids** across all 4 morphologies.
+4. **Dual Warp CUDA Graph Capture (`mjw.step` + `mjw.forward`):**
+   - Capturing both the `frame_skip` substep loop and `mjw.forward` snapshot-branching pass as static CUDA Graphs in [universal_gpu_env.py](../universal_gpu_env.py) eliminates `80 MB` per-call convex EPA buffer churn on 8 GB laptop GPUs, delivering `76k–261k` raw RL steps/s (`36k–62k` end-to-end verified atlas steps/s).
+
+### B. Quantitative Results Across All Four `(Body, World)` Testbeds (`RTX 4070 Laptop GPU`, `N = 1,024`, `noise = (0.03, 0.02)`)
+
+| `--robot` | Build Time (`GPU Steps`) | Stabilized Funnels / Dynamic Landmarks | Verified Noisy Edges | 5-Layer HNSW Pyramid (`L0..L4`) | Graph Reachable from Birth `#0` | Continuous Forward Noisy Execution (`0` State-Teleports) |
+| :--- | :--- | :--- | ---: | :--- | :--- | :--- |
+| `humanoid_open` | `197.4 s` (`7.56M`) | `324` funnels / `20` dynamic (`1,119` regimes, `maxZ = 0.403 m`) | `668` | `[324, 269, 111, 11, 3]` | `296 / 324` (`91.4%`) | **Max-Control (`Hub #87`):** `2/2` hops, **`100%` basin hold** (`0.153 m`, `7` contacts)<br>**Fun (`6` hops):** **`5/6` hops**, `peak_z = 0.195 m`, `xy = 0.23 m`, `4` airborne ticks |
+| `humanoid` *(4-toy room)* | `258.6 s` (`6.42M`) | `316` funnels / `21` dynamic (`937` regimes, `maxZ = 0.381 m`, `maxObj = 1.28 m`) | `589` | `[316, 210, 63, 13, 4]` | `299 / 316` (`94.6%`) | **Max-Control (`Hub #168`):** inverted shoulder-kip (`peak_z = 0.304 m`) kicking ball & toppling pillar -> **`100%` basin hold**<br>**Fun (`6` hops):** **`4/6` hops**, **`80%` hold**, `xy = 0.50 m` onto spring-lever |
+| `snake` *(8-DOF 3D)* | `112.1 s` (`6.96M`) | `232` funnels / `97` dynamic (`750` regimes, `maxZ = 0.231 m`) | `380` | `[232, 172, 74, 16, 3]` | `174 / 232` (`75.0%`) | **Max-Control (`Hub #123`):** **`0.194 m` vertical head-rear** (`>4x` radius), **`100%` basin hold**<br>**Fun (`6` hops):** **`6/6` hops (`100%`)**, **`100%` hold**, `xy = 0.28 m`, `32` sidewinding airborne ticks |
+| `rover` *(4-toy room)* | `191.9 s` (`6.84M`) | `93` funnels / `207` dynamic (`19` regimes) | `421` | `[93, 63, 47, 13, 2]` | `93 / 93` (`100.0%`) | **Fun (`6` hops):** drives `xy = 0.73 m` across room and pushes front blade into hinged spring-lever (`2/6` strict wheel-phase hits) |
+
+![Phase-I 4-Morphology Directed Funnel-HNSW Growth Curves](figures/phase1_atlas_curves.png)
+
+![Phase-I Continuous Noisy Execution of Max-Control Tipping-Point Hubs (Zero State-Teleports)](figures/phase1_max_control_hubs.png)
+
+![Phase-I Continuous Noisy Execution of High-Virtuosity ("Fun") Routines (Zero State-Teleports)](figures/phase1_fun_routines.png)
+
+### C. Remaining Frontiers Isolated by Phase I
+1. **Spline-Backed vs. Policy-Only Multi-Hop Chains:** Short (2–6 hop) spline-backed chains execute closed-loop from birth at `67–100%` hop completion, whereas 10–12 hop chains relying on `knots=None` policy-only shortcuts (`transit_actor`) still accumulate drift before reaching the `0.40 m` upper leaves of the humanoid graph (and full `>0.85 m` bipedal standing requires deeper multi-second climbing horizons beyond `65–80` waves). Distilling spline knots onto every verified shortcut edge will close this gap.
+2. **Unbounded Cyclic Joint Phase (`rover` wheel `sin q, cos q`):** Two identical room states with different wheel rotation angles mod $2\pi$ appear distinct in raw wheel `sin/cos` channels until multi-second efference subtraction fully quotients out unbounded cyclic wheel phase.
+3. **Virtuosity Saturation (`6.91 nats`):** Because uniform random splines in 8–16D rarely hit narrow target funnels ($p_{\text{rand}} = 0/32$), $\log(p_\pi / (p_{\text{rand}} + 10^{-3}))$ saturates at `6.91 nats` across many skilled edges, making exafferent jump + passive-sink escape + downstream excursion potential $\Phi(w)$ essential complements in [compose_trajectories.py](../compose_trajectories.py).

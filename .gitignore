@@ -6,6 +6,7 @@ __pycache__/
 
 # Large training checkpoints, replay buffers, and transient logs
 checkpoints*/
+atlas_*/
 *.pt
 *.pth
 *.npz

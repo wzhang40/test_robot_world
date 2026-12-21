@@ -2,15 +2,21 @@
 
 An open-ended developmental robotics research testbed in **MuJoCo 4.2 + MJWarp (CUDA) + PyTorch**, studying how an embodied physical agent — given **no external task rewards, no privileged world coordinates, and unlabeled sensor/motor channels** — can map and master everything its body can do in its world.
 
-![Four-Morphology & Multi-World Visual Discoveries](docs/figures/v6_campaign_filmstrip.png)
+We decompose this problem into two complementary phases:
+- **Phase I (`universal_gpu_env.py` + `atlas_builder.py` + `compose_trajectories.py`)** — *What can a given body possibly do in a given world under realistic noise?* Uses `1,024` parallel CUDA `MJWarp` worlds (`2–4 min` on a laptop RTX 4070) to build a **5-layer Directed Funnel-HNSW Capabilities Atlas** and compose closed-loop **Max-Control Hubs** and **High-Virtuosity ("Fun") Routines** executed continuously from birth with zero state-teleporting.
+- **Phase II (`immortal_shout.py` v6)** — *How can a single immortal blind robot approach that map in one unbroken lifetime (`0` resets)?* Uses wire-permutation-invariant recursive surprise ("shouts"), asymmetric quasimetric reachability, and imagination-trained closed-loop control.
+
+![Phase-I Closed-Loop Max-Control Tipping-Point Hubs Across Four Morphologies](docs/figures/phase1_max_control_hubs.png)
+
+![Phase-II Single-Life Four-Morphology & Multi-World Visual Discoveries](docs/figures/v6_campaign_filmstrip.png)
 
 ---
 
 ## Documentation Index
 
-- **[docs/RESEARCH_JOURNEY.md](docs/RESEARCH_JOURNEY.md)** — Complete scientific chronicle across all 7 experimental generations (from PPO+Plan2Explore, METRA, Dreamer-BALD, and 1-step GPU Empowerment to 2M-step MPC and Zero-Reset Wire-Label-Free `immortal_shout.py` v6), including failed hypotheses, empirical curves, and the four minimal physical priors breaking No-Free-Lunch.
-- **[docs/DESIGN_PHASE1_ATLAS.md](docs/DESIGN_PHASE1_ATLAS.md)** — Architectural blueprint for **Phase I (Universal GPU Directed Funnel-HNSW Capabilities Atlas)** and the separate **High-Virtuosity ("Fun") Trajectory Composer**.
-- **[COMMANDS.md](COMMANDS.md)** — Ready-to-run training, evaluation, and interactive 3D MuJoCo viewer (`watch.py`) commands.
+- **[docs/DESIGN_PHASE1_ATLAS.md](docs/DESIGN_PHASE1_ATLAS.md)** — Architecture, algorithms, and empirical 4-morphology benchmarks for **Phase I (Universal GPU Directed Funnel-HNSW Capabilities Atlas & "Fun" Trajectory Composer)**.
+- **[docs/RESEARCH_JOURNEY.md](docs/RESEARCH_JOURNEY.md)** — Complete scientific chronicle across all experimental generations (from PPO+Plan2Explore, METRA, Dreamer-BALD, and 1-step GPU Empowerment to 2M-step MPC, Zero-Reset Wire-Label-Free `immortal_shout.py` v6, and Phase-I GPU Funnel-HNSW Atlases).
+- **[COMMANDS.md](COMMANDS.md)** — Ready-to-run Phase-I atlas building, trajectory composition, Phase-II single-life training, and interactive 3D MuJoCo viewer (`watch.py`) commands.
 
 ---
 
@@ -33,7 +39,12 @@ Every morphology is wrapped automatically by [blind_env.py](blind_env.py) (`inje
 # Install exact locked dependencies (Python 3.12+, MuJoCo 4.2, mujoco-warp 4.2, PyTorch CUDA)
 uv sync
 
-# Run the zero-reset wire-label-free Recursive Event-Quasimetric Explorer (v6) on any body
+# Phase I: Build a 5-layer Directed Funnel-HNSW Capabilities Atlas on GPU (~2-4 min on laptop RTX 4070)
+.venv/bin/python atlas_builder.py --robot humanoid_open --num-envs 1024 --waves 80 --save-dir atlas_humanoid_open
+.venv/bin/python compose_trajectories.py --atlas atlas_humanoid_open/atlas.pt --mode fun --steps 6 --coarticulate
+.venv/bin/python watch.py --checkpoint atlas_humanoid_open/atlas.pt --explore
+
+# Phase II: Run the zero-reset wire-label-free Recursive Event-Quasimetric Explorer (v6) on any body
 .venv/bin/python immortal_shout.py --robot humanoid_open --total-steps 200000 --save-dir checkpoints_v6_humanoid_open
 .venv/bin/python immortal_shout.py --robot snake --total-steps 60000 --save-dir checkpoints_v6_snake
 .venv/bin/python immortal_shout.py --robot rover --permute-channels --total-steps 50000 --save-dir checkpoints_v6_rover_perm

@@ -15,12 +15,14 @@ def build_snake_playpen_spec(include_walls: bool = False) -> mujoco.MjSpec:
     spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
     spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
     spec.option.impratio = 10.0
+    spec.option.iterations = 150
+    spec.option.ls_iterations = 30
     if hasattr(spec.option, "solmix") and hasattr(mujoco, "mjtSolMix"):
         spec.option.solmix = mujoco.mjtSolMix.mjSOLMIX_SERIES
     if hasattr(spec.option, "fricmix") and hasattr(mujoco, "mjtFricMix"):
         spec.option.fricmix = mujoco.mjtFricMix.mjFRICMIX_GEOMETRIC
 
-    spec.default.geom.solref = [0.008, 1.0]
+    spec.default.geom.solref = [0.010, 1.0]
     spec.default.joint.armature = 0.012
     spec.default.joint.damping = [0.25, 0.25, 0.25]
 
