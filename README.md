@@ -3,8 +3,12 @@
 An open-ended developmental robotics research testbed in **MuJoCo 4.2 + MJWarp (CUDA) + PyTorch**, studying how an embodied physical agent — given **no external task rewards, no privileged world coordinates, and unlabeled sensor/motor channels** — can map and master everything its body can do in its world.
 
 We decompose this problem into two complementary phases:
-- **Phase I (`universal_gpu_env.py` + `ams_atlas.py` / `atlas_builder.py` + `compose_trajectories.py`)** — *What can a given body possibly do in a given world under realistic noise?* Uses `1,024` parallel CUDA `MJWarp` worlds (`1.5–5 min` on a laptop RTX 4070) to build either a **Kinodynamic `PRM` Static Markovian Error-Ball Graph with Commute `k`-Medoids Hierarchy** (`ams_atlas.py --mode kinodynamic_prm`) or a **5-layer Directed Funnel-HNSW Capabilities Atlas** (`atlas_builder.py`), executing multi-hop climbs, natural periodic gait cycles, and high-virtuosity routines continuously with zero state-teleporting.
+- **Phase I (`universal_gpu_env.py` + `spatial_keypoint_ppo.py` / `ams_atlas.py` / `atlas_builder.py` + `compose_trajectories.py`)** — *What can a given body possibly do in a given world under realistic noise?* Uses `1,024–2,048` parallel CUDA `MJWarp` worlds on a laptop RTX 4070 to discover high-reach, upright locomotion, dynamic kicks/rearing, and multi-hop state-space graphs via either **Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO** ([spatial_keypoint_ppo.py](spatial_keypoint_ppo.py)), a **Kinodynamic `PRM` Static Markovian Error-Ball Graph with Commute `k`-Medoids Hierarchy** (`ams_atlas.py --mode kinodynamic_prm`), or a **5-layer Directed Funnel-HNSW Capabilities Atlas** (`atlas_builder.py`).
 - **Phase II (`immortal_shout.py` v6)** — *How can a single immortal blind robot approach that map in one unbroken lifetime (`0` resets)?* Uses wire-permutation-invariant recursive surprise ("shouts"), asymmetric quasimetric reachability, and imagination-trained closed-loop control.
+
+![Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO on Humanoid (0-Teleport Upright Strides, 3.16m Travel, and 0.96m Airborne High Kicks)](docs/figures/spatial_ppo_humanoid_showcase.png)
+
+![Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO on Limbless Snake (0.36m Vertical Cobra Rear & 1.75m 3D Locomotion)](docs/figures/spatial_ppo_snake_showcase.png)
 
 ![8-Hour Multi-Robot Top-10 Most Important States and Verified Directed Transitions](docs/figures/campaign_8h_top10_all_robots.png)
 

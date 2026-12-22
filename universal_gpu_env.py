@@ -401,9 +401,10 @@ class UniversalMjWarpEnv:
             | ~torch.isfinite(self.qvel).all(dim=-1)
             | ~torch.isfinite(self.qacc).all(dim=-1)
             | ~torch.isfinite(self.sensordata).all(dim=-1)
-            | (self.qpos.abs().max(dim=-1).values > 25.0)
-            | (self.qvel.abs().max(dim=-1).values > 45.0)
-            | (self.qacc.abs().max(dim=-1).values > 3500.0)
+            | (self.qpos.abs().max(dim=-1).values > 250.0)
+            | (self.xpos[:, :, 2].abs().max(dim=-1).values > 15.0)
+            | (self.qvel.abs().max(dim=-1).values > 55.0)
+            | (self.qacc.abs().max(dim=-1).values > 4000.0)
         )
         if bool(bad.any()):
             bad_ids = torch.where(bad)[0]

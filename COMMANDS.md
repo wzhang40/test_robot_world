@@ -9,6 +9,19 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
 
 ```bash
+# 00. Fast Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO Explorer (~10-38 min on RTX 4070 Laptop GPU!)
+#     Introspects any body's rigid links, chains random 1-or-2 body-point 3D spatial targets with 0 mid-episode resets,
+#     and renders 0-teleport showcase MP4s, filmstrips, and 3D playable trajectories:
+.venv/bin/python spatial_keypoint_ppo.py --robot humanoid_open --total-steps 180000000 --num-envs 2048 --save-dir checkpoints_spatial_ppo_humanoid
+.venv/bin/python spatial_keypoint_ppo.py --robot snake         --total-steps 60000000  --num-envs 2048 --save-dir checkpoints_spatial_ppo_snake
+.venv/bin/python spatial_keypoint_ppo.py --robot rover         --total-steps 60000000  --num-envs 2048 --save-dir checkpoints_spatial_ppo_rover
+
+#     Watch & interact live in 3D MuJoCo with glowing 3D target spheres + link-to-target beams (push/poke with Ctrl+Right-drag!):
+.venv/bin/python watch.py --checkpoint checkpoints_spatial_ppo_humanoid/latest.pt
+.venv/bin/python watch.py --checkpoint checkpoints_spatial_ppo_snake/latest.pt
+.venv/bin/python watch.py --playable checkpoints_spatial_ppo_humanoid/playable_trajectories.npz
+.venv/bin/python watch.py --playable checkpoints_spatial_ppo_snake/playable_trajectories.npz
+
 # 0A. 8-Hour Deep Multi-Robot State-Space Exploration Campaign & Playable Top-10 Hierarchy Visualizer
 .venv/bin/python run_8h_campaign.py --total-hours 7.50 --out-html atlas_8h_campaign/atlas_explorer.html --status-file atlas_8h_campaign/status.json
 .venv/bin/python visualize_hierarchy_and_playable.py --atlas-dirs atlas_8h_snake atlas_8h_rover atlas_8h_humanoid_open atlas_8h_humanoid_toys --out-html atlas_8h_campaign/atlas_explorer.html

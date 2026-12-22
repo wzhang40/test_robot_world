@@ -577,6 +577,105 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
+    if ckpt is not None and ckpt.get("algo") == "spatial_keypoint_ppo":
+        from spatial_keypoint_ppo import (
+            SpatialKeypointActorCritic,
+            _add_3d_target_markers,
+            build_policy_input_cpu,
+        )
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        robot = args.robot or ckpt.get("robot", "humanoid_open")
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=0.01, randomize_reset=False)
+        ac = SpatialKeypointActorCritic(int(ckpt["in_dim"]), int(ckpt["act_dim"])).to(device)
+        ac.load_state_dict(ckpt["ac_state"])
+        ac.eval()
+
+        morph_cpu = {
+            "K": int(ckpt["K"]),
+            "L_span": float(ckpt["L_span"]),
+            "robot_bids_list": list(ckpt["robot_bids_list"]),
+            "link_names": list(ckpt["link_names"]),
+            "arena_bound": float(ckpt["arena_bound"]),
+            "max_pair_dist": ckpt["max_pair_dist"],
+            "extremity_idx": int(ckpt["extremity_idx"]),
+        }
+        K = morph_cpu["K"]
+        L = morph_cpu["L_span"]
+        r_bids = morph_cpu["robot_bids_list"]
+        lnames = morph_cpu["link_names"]
+        top_bid = int(env.model.body(env._top_body_name).id)
+        top_idx = r_bids.index(top_bid) if top_bid in r_bids else 0
+
+        obs, _ = env.reset()
+        rng = np.random.default_rng(42)
+        b1 = top_idx if not args.explore else int(rng.integers(0, K))
+        p1 = np.array([0.0, 0.0, 0.94 * L], dtype=np.float64)
+        g_t, g_dur, dwell = 0, 90, 0
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+        print(
+            f"\nLoaded Universal Spatial-Keypoint PPO ({robot}) | steps={ckpt.get('steps', 0):,} | "
+            f"L_span={L:.2f}m | K={K} links\n"
+            f"  Mode: {'Chained Random Body-Point Play (--explore)' if args.explore else 'Stand, Walk & Jump Tour'} "
+            f"(Poke/push live with Ctrl+Right-drag!)"
+        )
+
+        wp_stage = 0
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 1.9 if robot == "snake" else 2.6
+            viewer.cam.elevation = -22.0
+            viewer.cam.azimuth = 125.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                rem_f = max(0.0, 1.0 - g_t / float(g_dur))
+                feat, d1, _ = build_policy_input_cpu(env, morph_cpu, obs, b1, p1, 0, None, 0.0, rem_f, device)
+                act = ac.act_deterministic(feat).squeeze(0).cpu().numpy()
+                obs, _, _, _, _ = env.step(act)
+
+                dwell = (dwell + 1) if d1 <= 0.15 * L else 0
+                g_t += 1
+                if dwell >= 10 or g_t >= g_dur:
+                    if args.explore:
+                        if dwell < 10 or rng.random() >= 0.55:
+                            b1 = int(rng.integers(0, K))
+                        cx = env.data.xpos[r_bids[b1]].copy()
+                        ang = float(rng.uniform(0.0, 2.0 * math.pi))
+                        rad = float(rng.uniform(0.30, 0.80)) * L
+                        p1 = np.array(
+                            [
+                                cx[0] + 0.7 * rad * math.cos(ang),
+                                cx[1] + 0.7 * rad * math.sin(ang),
+                                np.clip(cx[2] + rng.uniform(-0.1, 0.75) * rad, 0.06 * L, 1.24 * L),
+                            ]
+                        )
+                    else:
+                        wp_stage = (wp_stage + 1) % 5
+                        b1 = top_idx if wp_stage != 4 else morph_cpu["extremity_idx"]
+                        rx, ry = float(env.data.xpos[int(env.model.body(env._root_name).id), 0]), float(env.data.xpos[int(env.model.body(env._root_name).id), 1])
+                        if wp_stage in (0, 1, 2):
+                            ang = wp_stage * 1.1
+                            p1 = np.array([rx + 0.75 * L * math.cos(ang), ry + 0.75 * L * math.sin(ang), 0.92 * L])
+                        elif wp_stage == 3:
+                            p1 = np.array([rx + 0.15 * L, ry, 1.24 * L])
+                        else:
+                            p1 = np.array([rx + 0.35 * L, ry, 0.78 * L])
+                    if morph_cpu["arena_bound"] < 1e5:
+                        p1[:2] = np.clip(p1[:2], -morph_cpu["arena_bound"], morph_cpu["arena_bound"])
+                    g_t, dwell = 0, 0
+                    print(f"  -> Target: link={lnames[b1]} -> ({p1[0]:.2f}, {p1[1]:.2f}, z={p1[2]:.2f}m)")
+
+                viewer.user_scn.ngeom = 0
+                _add_3d_target_markers(viewer.user_scn, env.data.xpos[r_bids[b1]], p1)
+                viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
+                viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
+                viewer.cam.lookat[2] = max(0.20, float(env.data.body(env._top_body_name).xpos[2]) * 0.48)
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
+
     if ckpt is not None and ckpt.get("algo") == "scale_free_contraction_atlas":
         from ams_atlas import (
             ScaleFreeExafferentMetric,
