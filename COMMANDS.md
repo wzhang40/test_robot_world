@@ -9,6 +9,15 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
 
 ```bash
+# 0A. Kinodynamic PRM Static Markovian Error-Ball Graph + Commute k-Medoids Hierarchy (~1.5-4.5 min on RTX 4070!)
+.venv/bin/python ams_atlas.py --robot snake         --mode kinodynamic_prm --rounds 8  --knn-pairs 64 --save-dir atlas_kprm_snake_v3
+.venv/bin/python ams_atlas.py --robot rover         --mode kinodynamic_prm --rounds 8  --knn-pairs 64 --save-dir atlas_kprm_rover_v4
+.venv/bin/python ams_atlas.py --robot humanoid_open --mode kinodynamic_prm --rounds 18 --knn-pairs 64 --save-dir atlas_kprm_humanoid_open_v4
+
+#     Alternative exploration modes in ams_atlas.py (pure forward AMS vs. global Falling-Cat hybrid):
+.venv/bin/python ams_atlas.py --robot humanoid_open --mode ams           --rounds 10 --save-dir atlas_ams_pure_v2
+.venv/bin/python ams_atlas.py --robot humanoid_open --mode global_hybrid --rounds 7  --save-dir atlas_global_hybrid_v4
+
 # 1. Build a noise-verified 5-layer Directed Funnel-HNSW Atlas (~2-4 min on RTX 4070 Laptop GPU!)
 .venv/bin/python atlas_builder.py --robot humanoid_open --num-envs 1024 --waves 80 --save-dir atlas_humanoid_open
 .venv/bin/python atlas_builder.py --robot humanoid      --num-envs 1024 --waves 65 --save-dir atlas_humanoid_toys

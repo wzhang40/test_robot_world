@@ -3,8 +3,10 @@
 An open-ended developmental robotics research testbed in **MuJoCo 4.2 + MJWarp (CUDA) + PyTorch**, studying how an embodied physical agent — given **no external task rewards, no privileged world coordinates, and unlabeled sensor/motor channels** — can map and master everything its body can do in its world.
 
 We decompose this problem into two complementary phases:
-- **Phase I (`universal_gpu_env.py` + `atlas_builder.py` + `compose_trajectories.py`)** — *What can a given body possibly do in a given world under realistic noise?* Uses `1,024` parallel CUDA `MJWarp` worlds (`2–4 min` on a laptop RTX 4070) to build a **5-layer Directed Funnel-HNSW Capabilities Atlas** and compose closed-loop **Max-Control Hubs** and **High-Virtuosity ("Fun") Routines** executed continuously from birth with zero state-teleporting.
+- **Phase I (`universal_gpu_env.py` + `ams_atlas.py` / `atlas_builder.py` + `compose_trajectories.py`)** — *What can a given body possibly do in a given world under realistic noise?* Uses `1,024` parallel CUDA `MJWarp` worlds (`1.5–5 min` on a laptop RTX 4070) to build either a **Kinodynamic `PRM` Static Markovian Error-Ball Graph with Commute `k`-Medoids Hierarchy** (`ams_atlas.py --mode kinodynamic_prm`) or a **5-layer Directed Funnel-HNSW Capabilities Atlas** (`atlas_builder.py`), executing multi-hop climbs, natural periodic gait cycles, and high-virtuosity routines continuously with zero state-teleporting.
 - **Phase II (`immortal_shout.py` v6)** — *How can a single immortal blind robot approach that map in one unbroken lifetime (`0` resets)?* Uses wire-permutation-invariant recursive surprise ("shouts"), asymmetric quasimetric reachability, and imagination-trained closed-loop control.
+
+![Kinodynamic PRM Multi-Body Static-Graph Cycles, Closed-Loop Climb, and Error-Ball Spectrum](docs/figures/kprm_multibody_showcase.png)
 
 ![Phase-I Closed-Loop Max-Control Tipping-Point Hubs Across Four Morphologies](docs/figures/phase1_max_control_hubs.png)
 

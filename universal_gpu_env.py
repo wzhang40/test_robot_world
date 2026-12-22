@@ -340,6 +340,11 @@ class UniversalMjWarpEnv:
             vn[:, self._j_dof_adrs] = vn[:, self._j_dof_adrs] + v_jitter * torch.randn(
                 (n, self.act_dim), device=self.device
             )
+            if self._has_freejoint:
+                r0 = self._root_dof_adr
+                vn[:, r0 : r0 + 6] = vn[:, r0 : r0 + 6] + (0.4 * v_jitter) * torch.randn(
+                    (n, 6), device=self.device
+                )
 
         self.qpos[world_ids] = torch.nan_to_num(qn, nan=0.0, posinf=0.0, neginf=0.0)
         self.qvel[world_ids] = torch.nan_to_num(vn, nan=0.0, posinf=0.0, neginf=0.0)
@@ -396,8 +401,9 @@ class UniversalMjWarpEnv:
             | ~torch.isfinite(self.qvel).all(dim=-1)
             | ~torch.isfinite(self.qacc).all(dim=-1)
             | ~torch.isfinite(self.sensordata).all(dim=-1)
-            | (self.qpos.abs().max(dim=-1).values > 1e4)
-            | (self.qvel.abs().max(dim=-1).values > 1e4)
+            | (self.qpos.abs().max(dim=-1).values > 25.0)
+            | (self.qvel.abs().max(dim=-1).values > 45.0)
+            | (self.qacc.abs().max(dim=-1).values > 3500.0)
         )
         if bool(bad.any()):
             bad_ids = torch.where(bad)[0]

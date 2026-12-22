@@ -151,3 +151,20 @@ Operates directly on a saved `atlas.pt` (`\mathcal{G}^*` + closed-loop policy $\
 1. **Spline-Backed vs. Policy-Only Multi-Hop Chains:** Short (2–6 hop) spline-backed chains execute closed-loop from birth at `67–100%` hop completion, whereas 10–12 hop chains relying on `knots=None` policy-only shortcuts (`transit_actor`) still accumulate drift before reaching the `0.40 m` upper leaves of the humanoid graph (and full `>0.85 m` bipedal standing requires deeper multi-second climbing horizons beyond `65–80` waves). Distilling spline knots onto every verified shortcut edge will close this gap.
 2. **Unbounded Cyclic Joint Phase (`rover` wheel `sin q, cos q`):** Two identical room states with different wheel rotation angles mod $2\pi$ appear distinct in raw wheel `sin/cos` channels until multi-second efference subtraction fully quotients out unbounded cyclic wheel phase.
 3. **Virtuosity Saturation (`6.91 nats`):** Because uniform random splines in 8–16D rarely hit narrow target funnels ($p_{\text{rand}} = 0/32$), $\log(p_\pi / (p_{\text{rand}} + 10^{-3}))$ saturates at `6.91 nats` across many skilled edges, making exafferent jump + passive-sink escape + downstream excursion potential $\Phi(w)$ essential complements in [compose_trajectories.py](../compose_trajectories.py).
+
+---
+
+## 5. Phase I-B Upgrade (`ams_atlas.py`): Kinodynamic `PRM` Error-Ball Percolation & Commute `k`-Medoids
+
+To remove origin-expansion bias and unify fixed points (`v ≈ 0`) with periodic gaits and momentum bridges (`v != 0`) inside a **single static Markovian graph**, [ams_atlas.py](../ams_atlas.py) (`--mode kinodynamic_prm`) implements:
+
+1. **Unified Layer-0 Error Balls (`Stationary Funnels` $\cup$ `Moving Momentum Balls`):**
+   - Stationary saddles/funnels ($p_{\text{stay}} \ge 0.62$) are stabilized directly from global non-penetrating seeds via parallel closed-loop reflex CEM (`cat_righting_contraction_and_verify`) and scored by 2-phase **Humpty-Dumpty Causal Irreversibility**.
+   - Coherent moving balls ($\dot{q} \neq 0$, `tube_coherence >= 0.80`) are harvested from `8`-step dissipative manifold-collapse rollouts and indexed by **2-tick Takens delay coordinates** $(o_{t-2}, o_t)$ plus `6`-step forward momentum flow $o_{\text{flow}}$.
+2. **GPU-Batched `k`-NN Directed Steering (`16 x 64 = 1,024` worlds) & Anti-Spoofing Tube Verification:**
+   - Candidate neighbors are ranked by forward-flow kinodynamic distance $d_{\text{kino}}(u \to v) = \min(d(o_{\text{flow}}(u), o_v),\, 0.7\,d(o_{\text{flow}}(u), o_v) + 0.3\,d(o_u, o_v))$ across frontier-cut, local `k`-NN, and SCC return/cycle-closure quotas.
+   - Stationary targets require **sustained 6-tick (`0.24 s`) closed-loop reflex capture**, and moving targets require **3-point causal-plus-flow tube matching** $(o_{t-2}, o_t, o_{t+4})$, eliminating 1-tick Einstein-Equivalence accelerometer spoofing.
+3. **Mass-Conserving PAM Round-Trip Commute `k`-Medoids & Post-Hoc Cycle Queries:**
+   - Recursive coarsening partitions the static ball graph by round-trip commute time $D(u \to v) + D(v \to u)$ while conserving Layer-0 cluster mass across layers, and queries closed directed cycles $u \to \dots \to v \to \dots \to u$ directly from APSP (`0` cycle-specific build code).
+
+![Kinodynamic PRM Percolation Curves Across Snake, Rover, and 38D Humanoid](figures/kprm_percolation_curves.png)

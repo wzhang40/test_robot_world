@@ -4,11 +4,13 @@ Addresses four foundational principles with minimal magic numbers and zero physi
   1. Intrinsic 1-Step Self-Normalization & Von Holst Action-Echo Subtraction:
      All distances are measured in units of the median 1-step random-action exafferent change `sigma_1`,
      automatically downweighting self-commanded servo-echo wires (`modality_slices=None`).
-  2. Two Domain-Agnostic Exploration Modes:
-     - `--mode ams`          : Pure forward Adaptive Multilevel Splitting (AMS) from Origin + discovered hubs
-                               (100% forward simulator transitions; works even in non-samplable black-box worlds).
-     - `--mode global_hybrid`: Generic non-penetrating Valid-State Seeding + "Falling-Cat" Fixed-Point
-                               Contraction CEM + Goal-Directed AMS Bridge-Building from Origin.
+  2. Three Domain-Agnostic Exploration Modes:
+     - `--mode ams`             : Pure forward Adaptive Multilevel Splitting (AMS) from Origin + discovered hubs.
+     - `--mode global_hybrid`   : Non-penetrating Valid-State Seeding + Falling-Cat Contraction CEM + Origin Bridge-MPPI.
+     - `--mode kinodynamic_prm` : Unified Static Markovian Error-Ball Graph (retaining both stationary funnels and
+                                  `velocity != 0` moving balls via 2-tick Takens delay coordinates) + Dissipative
+                                  Manifold Collapse + GPU-Batched `k`-NN Directed Steering Percolation + Recursive
+                                  Round-Trip Commute `k`-Medoids Hierarchy & Post-Hoc Cycle Queries.
   3. Scale-Free Quantile Contraction Hierarchy (`Layer 0 -> ... -> Layer L` Top Concepts):
      Collapses passive random-walk basins and promotes Hourglass Hubs (`In-Funnel x Out-Cone x ActiveLeverage`)
      by fixed quantile compression (`1/3` per layer) until `<= 8` Top-Level Concepts remain.
@@ -142,8 +144,8 @@ class ScaleFreeExafferentMetric:
             dp = self._raw_dist_matrix(sub, sub)
             nz = dp[dp > 1e-4]
             if nz.numel() > 16:
-                # Scale-free unit: median pair of distinct settled states = 6.0 units
-                target_s = float(torch.median(nz).item()) / 6.0
+                # Scale-free unit: median pair of distinct states = 10.0 units (so r_ball ~ 1.8 is ~18% of diameter, never 45%!)
+                target_s = float(torch.median(nz).item()) / 10.0
                 if target_s > 1e-4:
                     self.sigma_1 = target_s if self.sigma_1 == 1.0 else (0.5 * self.sigma_1 + 0.5 * target_s)
 
@@ -316,6 +318,20 @@ def select_niche_survivors(
     return chosen
 
 
+def paired_delay_dist(
+    metric: ScaleFreeExafferentMetric,
+    o_now: torch.Tensor,
+    o_prev2: torch.Tensor,
+    dst_o: torch.Tensor,
+    dst_prev2: torch.Tensor,
+    is_moving_mask: torch.Tensor,
+) -> torch.Tensor:
+    """2-tick Takens delay-coordinate distance `(o_{t-2}, o_t)` for causal velocity-aware ball matching."""
+    d_now = metric.paired_dist(o_now, dst_o)
+    d_prev = metric.paired_dist(o_prev2, dst_prev2)
+    return torch.where(is_moving_mask, 0.65 * d_now + 0.35 * d_prev, 0.85 * d_now + 0.15 * d_prev)
+
+
 def apply_hub_reflex(hub: dict[str, Any], o_sym: torch.Tensor, device: torch.device) -> torch.Tensor:
     """Closed-loop affine Lyapunov funnel reflex `a = clamp(a_hold + 0.35 * tanh((o - o_hub) V U^T), -1, 1)`."""
     hold = hub["hold_act"].to(device).unsqueeze(0)
@@ -337,6 +353,7 @@ def cat_righting_contraction_and_verify(
     cem_iters: int = 6,
     horizon: int = 18,
     dwell_steps: int = 24,
+    min_p_stay: float = 0.65,
 ) -> list[dict[str, Any]]:
     """Domain-agnostic 'Falling-Cat' closed-loop reflex CEM + 32-world noisy funnel test."""
     if not cands:
@@ -513,7 +530,7 @@ def cat_righting_contraction_and_verify(
             active_lev = float(irrev_vec[ci].item())
             effort = float(hold_cmds[ci].pow(2).mean().item())
 
-            if p_stay >= 0.65:
+            if p_stay >= min_p_stay:
                 ob_dict = {
                     "top_z": float(settled_om["top_z"][ci].item()),
                     "root_z": float(settled_om["root_z"][ci].item()),
@@ -527,6 +544,7 @@ def cat_righting_contraction_and_verify(
                     if sub[ci].get("traj_acts") is not None
                     else None
                 )
+                o_c_cpu = settled_o_sym[ci].detach().cpu()
                 verified_hubs.append(
                     {
                         "qpos": settled_snaps["qpos"][ci].detach().cpu(),
@@ -535,10 +553,14 @@ def cat_righting_contraction_and_verify(
                         "hold_act": hold_cmds[ci].detach().cpu(),
                         "fb_U": U_best[ci].detach().cpu(),
                         "fb_V": V_best[ci].detach().cpu(),
-                        "o_sym": settled_o_sym[ci].detach().cpu(),
+                        "o_sym": o_c_cpu,
+                        "o_prev2": o_c_cpu.clone(),
+                        "o_flow": act_end_o.squeeze(0).detach().cpu(),
                         "o_passive": null_end_o.squeeze(0).detach().cpu(),
+                        "is_moving": False,
                         "r_funnel": r_funnel,
                         "p_stay": p_stay,
+                        "tube_coherence": p_stay,
                         "active_leverage": active_lev,
                         "effort": effort,
                         "observer": ob_dict,
@@ -550,6 +572,104 @@ def cat_righting_contraction_and_verify(
     return verified_hubs
 
 
+@torch.no_grad()
+def verify_moving_balls_batch(
+    env: UniversalMjWarpEnv,
+    metric: ScaleFreeExafferentMetric,
+    cands: list[dict[str, Any]],
+    passive_archive: torch.Tensor,
+    flow_steps: int = 6,
+) -> list[dict[str, Any]]:
+    """Verify coherent moving error balls (`velocity != 0`) via 32-world noisy 6-step flow-tube test."""
+    if not cands:
+        return []
+    N = env.num_envs
+    K_w = 32
+    B_max = max(1, N // K_w)
+    verified_moving: list[dict[str, Any]] = []
+    full_a = env._neutral_action.unsqueeze(0).expand(N, env.act_dim).clone()
+
+    for b0 in range(0, len(cands), B_max):
+        sub = cands[b0 : b0 + B_max]
+        C = len(sub)
+        M = C * K_w
+        wids = torch.arange(M, device=env.device)
+        c_wids = torch.arange(C, device=env.device)
+
+        q_c = torch.stack([c["qpos"] for c in sub], dim=0).to(env.device)
+        v_c = torch.stack([c["qvel"] for c in sub], dim=0).to(env.device)
+        a_c = torch.stack([c["sact"] for c in sub], dim=0).to(env.device)
+        o_now_c = torch.stack([c["o_sym"] for c in sub], dim=0).to(env.device)
+        o_prev_c = torch.stack([c.get("o_prev2", c["o_sym"]) for c in sub], dim=0).to(env.device)
+
+        # Measure clean observer stats at center snapshot
+        env.branch_from_snapshots(c_wids, q_c, v_c, a_c, q_jitter=0.0, v_jitter=0.0)
+        om_c = env.get_observer_metrics()
+
+        # Branch 32 noisy worlds across the candidate moving error ball
+        sq = q_c.unsqueeze(1).expand(C, K_w, -1).reshape(M, -1)
+        sv = v_c.unsqueeze(1).expand(C, K_w, -1).reshape(M, -1)
+        sa = a_c.unsqueeze(1).expand(C, K_w, -1).reshape(M, -1)
+        env.branch_from_snapshots(wids, sq, sv, sa, q_jitter=0.012, v_jitter=0.020)
+        any_bad = torch.zeros(M, dtype=torch.bool, device=env.device)
+        full_a[:M] = sa
+        for _ in range(flow_steps):
+            obs_f, _, bad_f = env.step(full_a)
+            any_bad = any_bad | bad_f[:M]
+
+        o_end_all = metric.encode_obs(obs_f[:M]).reshape(C, K_w, -1)
+        bad_c = any_bad.reshape(C, K_w)
+        o_flow_mean = o_end_all.mean(dim=1)  # (C, D_o)
+        o_flow_rep = o_flow_mean.unsqueeze(1).expand(C, K_w, -1).reshape(M, -1)
+        spread = metric.paired_dist(o_end_all.reshape(M, -1), o_flow_rep).reshape(C, K_w)
+
+        speed_exaff = metric.paired_dist(o_now_c, o_prev_c)
+        if passive_archive.shape[0] > 0:
+            exc_flow = metric.dist_matrix(o_flow_mean, passive_archive).min(dim=1).values
+            exc_now = metric.dist_matrix(o_now_c, passive_archive).min(dim=1).values
+        else:
+            exc_flow = torch.zeros(C, device=env.device)
+            exc_now = torch.zeros(C, device=env.device)
+
+        for ci in range(C):
+            coh = float(((spread[ci] <= 2.35) & (~bad_c[ci])).float().mean().item())
+            spd = float(speed_exaff[ci].item())
+            if coh >= 0.80 and spd >= 0.85:
+                lev = 0.55 * max(float(exc_flow[ci].item()), float(exc_now[ci].item())) + 0.45 * spd
+                ob_dict = {
+                    "top_z": float(om_c["top_z"][ci].item()),
+                    "root_z": float(om_c["root_z"][ci].item()),
+                    "speed": float(om_c["speed"][ci].item()),
+                    "active_contacts": int(om_c["active_contacts"][ci].item()),
+                    "ext_obj_disp": float(om_c["ext_obj_disp"][ci].item()),
+                }
+                verified_moving.append(
+                    {
+                        "qpos": q_c[ci].detach().cpu(),
+                        "qvel": v_c[ci].detach().cpu(),
+                        "sact": a_c[ci].detach().cpu(),
+                        "hold_act": a_c[ci].detach().cpu(),
+                        "fb_U": None,
+                        "fb_V": None,
+                        "o_sym": o_now_c[ci].detach().cpu(),
+                        "o_prev2": o_prev_c[ci].detach().cpu(),
+                        "o_flow": o_flow_mean[ci].detach().cpu(),
+                        "o_passive": o_flow_mean[ci].detach().cpu(),
+                        "is_moving": True,
+                        "r_funnel": 2.05,
+                        "p_stay": 0.0,
+                        "tube_coherence": coh,
+                        "active_leverage": lev,
+                        "effort": float(a_c[ci].pow(2).mean().item()),
+                        "observer": ob_dict,
+                        "parent_hub": sub[ci].get("parent_hub", -1),
+                        "traj_acts": sub[ci].get("traj_acts"),
+                        "reachable_from_origin": bool(sub[ci].get("reachable_from_origin", False)),
+                    }
+                )
+    return verified_moving
+
+
 # ----------------------------------------------------------------------
 # 3. Generic Non-Penetrating State Seeder (Mode B Fallback)
 # ----------------------------------------------------------------------
@@ -559,25 +679,33 @@ def sample_generic_valid_states(
     n_seeds: int,
     existing_hubs: list[dict[str, Any]],
     rng: np.random.Generator,
+    with_velocity: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Sample valid non-penetrating `(qpos, qvel=0, sact)` for ANY `MjModel` without body labels."""
+    """Sample valid non-penetrating `(qpos, qvel, sact)` for ANY `MjModel` without body labels."""
     cpu_env = BlindRobotEnv(robot=robot, max_steps=0, randomize_reset=False)
     m, d = cpu_env.model, cpu_env.data
     q_list, v_list, a_list = [], [], []
 
     j_qadrs = [int(m.joint(jn).qposadr[0]) for jn in cpu_env._joint_names]
+    j_dadrs = [int(m.joint(jn).dofadr[0]) for jn in cpu_env._joint_names]
     j_lim = cpu_env._jnt_limited
     j_lo, j_hi = cpu_env._jnt_low, cpu_env._jnt_high
     j_mid = 0.5 * (j_lo + j_hi)
     has_free = cpu_env._root_freejoint_name is not None
     f_qadr = int(m.joint(cpu_env._root_freejoint_name).qposadr[0]) if has_free else 0
+    f_dadr = int(m.joint(cpu_env._root_freejoint_name).dofadr[0]) if has_free else 0
+    has_ext_objs = len(cpu_env._external_body_names) > 0
+    ext_radius = 1.15
+    if has_ext_objs:
+        ext_xy = np.array([pos[:2] for pos in cpu_env._ext_home_xpos.values()], dtype=np.float64)
+        ext_radius = float(max(0.8, np.max(np.linalg.norm(ext_xy, axis=-1)) * 1.05))
 
-    high_lev_hubs = sorted(existing_hubs, key=lambda h: h["active_leverage"], reverse=True)[: max(1, min(8, len(existing_hubs)))]
+    high_lev_hubs = sorted(existing_hubs, key=lambda h: h["active_leverage"], reverse=True)[: max(1, min(10, len(existing_hubs)))]
 
     for i in range(n_seeds):
         use_tunnel = len(high_lev_hubs) > 1 and (i % 2 == 1)
         if use_tunnel:
-            # Large non-causal jump ("kinematic tunneling") around an existing high-leverage hub
+            # Large non-causal jump ("kinematic tunneling") around an existing high-leverage ball
             base_h = high_lev_hubs[int(rng.integers(0, len(high_lev_hubs)))]
             q = base_h["qpos"].numpy().copy()
         else:
@@ -589,6 +717,9 @@ def sample_generic_valid_states(
                 u_quat /= max(np.linalg.norm(u_quat), 1e-8)
                 q[f_qadr + 3 : f_qadr + 7] = u_quat
                 q[f_qadr + 2] = 1.25  # Lift before exact contact surface projection
+                if has_ext_objs and rng.random() < 0.55:
+                    q[f_qadr + 0] = float(rng.uniform(-ext_radius, ext_radius))
+                    q[f_qadr + 1] = float(rng.uniform(-ext_radius, ext_radius))
             # Unbiased interpolation between skeleton qpos0 (`_home_qpos`) and joint mid-range `j_mid`
             beta = float(rng.uniform(0.0, 1.0))
             for idx_j, qadr in enumerate(j_qadrs):
@@ -620,16 +751,12 @@ def sample_generic_valid_states(
             d.qpos[:] = q
             d.qvel[:] = 0.0
             mujoco.mj_forward(m, d)
-            # Measure minimum geom AABB / sphere bottom relative to z=0 floor & resolve any penetration
+            root_bid = int(m.body(cpu_env._root_name).id)
             min_bottom = 1e6
             for gid in range(m.ngeom):
                 if m.geom_type[gid] == mujoco.mjtGeom.mjGEOM_PLANE:
                     continue
                 bid = int(m.geom_bodyid[gid])
-                if bid == 0:
-                    continue
-                # Check if body belongs to robot subtree
-                root_bid = int(m.body(cpu_env._root_name).id)
                 cur_b = bid
                 in_robot = False
                 while cur_b > 0:
@@ -647,6 +774,20 @@ def sample_generic_valid_states(
                 min_dist = min(float(d.contact[ci].dist) for ci in range(d.ncon))
                 if min_dist < 0.0:
                     q[f_qadr + 2] += (-min_dist + 0.005)
+                    d.qpos[:] = q
+                    mujoco.mj_forward(m, d)
+                    if d.ncon > 0 and min(float(d.contact[ci].dist) for ci in range(d.ncon)) < -0.01:
+                        # Lateral wall/object overlap -> fall back to collision-free origin XY
+                        q[f_qadr + 0] = float(cpu_env._home_qpos[f_qadr + 0])
+                        q[f_qadr + 1] = float(cpu_env._home_qpos[f_qadr + 1])
+
+        v_init = np.zeros(m.nv, dtype=np.float32)
+        if with_velocity and rng.random() < 0.35:
+            for idx_j in chosen_js:
+                v_init[j_dadrs[idx_j]] = float(rng.uniform(-0.9, 0.9))
+            if has_free:
+                v_init[f_dadr : f_dadr + 3] = rng.uniform(-0.35, 0.35, size=3).astype(np.float32)
+                v_init[f_dadr + 3 : f_dadr + 6] = rng.uniform(-0.75, 0.75, size=3).astype(np.float32)
 
         # Initialize actuator command matching sampled joint angles so servos don't snap away
         a_init = np.zeros(n_act, dtype=np.float32)
@@ -654,9 +795,11 @@ def sample_generic_valid_states(
             lo_c, hi_c = float(cpu_env._ctrl_low[idx_j]), float(cpu_env._ctrl_high[idx_j])
             if j_lim[idx_j] and hi_c > lo_c + 1e-5:
                 a_init[idx_j] = float(np.clip(2.0 * (q[qadr] - lo_c) / (hi_c - lo_c) - 1.0, -1.0, 1.0))
+            elif with_velocity:
+                a_init[idx_j] = float(rng.uniform(-0.9, 0.9))
 
         q_list.append(torch.as_tensor(q, dtype=torch.float32))
-        v_list.append(torch.zeros(m.nv, dtype=torch.float32))
+        v_list.append(torch.as_tensor(v_init, dtype=torch.float32))
         a_list.append(torch.as_tensor(a_init, dtype=torch.float32))
 
     cpu_env.close()
@@ -690,15 +833,18 @@ def verify_macro_edge_noisy(
 
     src_o = src_hub["o_sym"].to(env.device).unsqueeze(0).expand(M, -1)
     dst_o = dst_hub["o_sym"].to(env.device).unsqueeze(0).expand(M, -1)
-    r_macro = max(float(dst_hub["r_funnel"]) * 1.25, 2.2)
+    r_macro = max(float(dst_hub["r_funnel"]) * 1.12, 1.85)
     is_self_loop = int(src_hub["id"]) == int(dst_hub["id"])
     departed = torch.full((M,), not is_self_loop, dtype=torch.bool, device=env.device)
 
     rand_seq = knots_to_horizon(torch.empty((K_ver, 4, env.act_dim), device=env.device).uniform_(-1.0, 1.0), H_tot)
     full_a = env._neutral_action.unsqueeze(0).expand(env.num_envs, env.act_dim).clone()
 
-    hit = torch.zeros(M, dtype=torch.bool, device=env.device)
-    first_t = torch.full((M,), float(H_tot), device=env.device)
+    any_bad = torch.zeros(M, dtype=torch.bool, device=env.device)
+    tail_d_acc = torch.zeros(M, device=env.device)
+    tail_cnt = 0
+    first_t = torch.full((M,), float(T), device=env.device)
+    ever_near = torch.zeros(M, dtype=torch.bool, device=env.device)
     peak_exc = torch.zeros(M, device=env.device)
     effort_acc = 0.0
     rep_qpos = []
@@ -714,19 +860,26 @@ def verify_macro_edge_noisy(
         full_a[:K_ver] = cmd_vec
         full_a[K_ver:M] = rand_seq[:, t]
         obs_cur, _, bad_t = env.step(full_a)
+        any_bad = any_bad | bad_t[:M]
         rep_qpos.append(env.qpos[0].detach().cpu().numpy().copy())
 
         o_sym = metric.encode_obs(obs_cur[:M])
         if is_self_loop:
             d_src = metric.paired_dist(o_sym, src_o)
-            departed = departed | (d_src >= r_macro * 1.35)
+            departed = departed | (d_src >= r_macro * 1.45)
         if passive_archive.shape[0] > 0:
             exc_t = metric.dist_matrix(o_sym, passive_archive).min(dim=1).values
             peak_exc = torch.maximum(peak_exc, exc_t)
         d_dst = metric.paired_dist(o_sym, dst_o)
-        just_hit = departed & (d_dst <= r_macro) & (~bad_t[:M]) & (t >= (T // 2 if is_self_loop else 1))
-        first_t = torch.where(just_hit & (~hit), torch.full_like(first_t, float(t + 1)), first_t)
-        hit = hit | just_hit
+        near_now = departed & (d_dst <= r_macro) & (~any_bad) & (t >= (T // 2 if is_self_loop else 2))
+        first_t = torch.where(near_now & (~ever_near), torch.full_like(first_t, float(t + 1)), first_t)
+        ever_near = ever_near | near_now
+        # Sustained capture over final 6 closed-loop reflex steps eliminates 1-tick accelerometer spoofing!
+        if t >= H_tot - 6:
+            tail_d_acc += d_dst
+            tail_cnt += 1
+
+    hit = departed & (~any_bad) & ((tail_d_acc / max(1, tail_cnt)) <= r_macro)
 
     p_sk = float(hit[:K_ver].float().mean().item())
     p_rn = float(hit[K_ver:M].float().mean().item())
@@ -876,6 +1029,453 @@ def optimize_trick_excursion_cem(
 
 
 # ----------------------------------------------------------------------
+# 4B. Batched Parallel Kinodynamic PRM Local Steering & Verification
+# ----------------------------------------------------------------------
+
+@torch.no_grad()
+def steer_knn_pairs_batch(
+    env: UniversalMjWarpEnv,
+    metric: ScaleFreeExafferentMetric,
+    src_balls: list[dict[str, Any]],
+    dst_balls: list[dict[str, Any]],
+    horizon: int = 28,
+    n_knots: int = 5,
+    cem_iters: int = 7,
+) -> tuple[list[torch.Tensor], list[int]]:
+    """Steer `B` directed `(src_b -> dst_b)` ball pairs IN PARALLEL across all `N` GPU worlds."""
+    B = len(src_balls)
+    assert B > 0 and B == len(dst_balls)
+    N = env.num_envs
+    K_p = max(8, N // B)
+    M = B * K_p
+    wids = torch.arange(M, device=env.device)
+
+    sq = torch.stack([s["qpos"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, K_p, -1).reshape(M, -1)
+    sv = torch.stack([s["qvel"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, K_p, -1).reshape(M, -1)
+    sa = torch.stack([s["sact"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, K_p, -1).reshape(M, -1)
+
+    dst_o = torch.stack([d["o_sym"] for d in dst_balls], 0).to(env.device)
+    dst_p2 = torch.stack([d.get("o_prev2", d["o_sym"]) for d in dst_balls], 0).to(env.device)
+    dst_mov = torch.tensor([bool(d.get("is_moving", False)) for d in dst_balls], dtype=torch.bool, device=env.device)
+    dst_hold = torch.stack([d["hold_act"] for d in dst_balls], 0).to(env.device)
+    src_act = torch.stack([s["sact"] for s in src_balls], 0).to(env.device)
+
+    dst_o_rep = dst_o.unsqueeze(1).expand(B, K_p, -1).reshape(M, -1)
+    dst_p2_rep = dst_p2.unsqueeze(1).expand(B, K_p, -1).reshape(M, -1)
+    dst_mov_rep = dst_mov.unsqueeze(1).expand(B, K_p).reshape(M)
+
+    ramp = torch.linspace(0.0, 1.0, n_knots, device=env.device).view(1, n_knots, 1)
+    mu = src_act.unsqueeze(1) + ramp * (dst_hold.unsqueeze(1) - src_act.unsqueeze(1))
+    std = torch.full((B, n_knots, env.act_dim), 0.70, device=env.device)
+
+    init_seqs = knots_to_horizon(mu, horizon)
+    best_seqs = [init_seqs[b].detach().clone() for b in range(B)]
+    best_cuts = [horizon for _ in range(B)]
+    best_costs = [1e9 for _ in range(B)]
+    full_a = env._neutral_action.unsqueeze(0).expand(N, env.act_dim).clone()
+    n_el = max(4, K_p // 8)
+
+    for _ in range(cem_iters):
+        knots = torch.clamp(
+            mu.unsqueeze(1) + std.unsqueeze(1) * torch.randn((B, K_p, n_knots, env.act_dim), device=env.device),
+            -1.0,
+            1.0,
+        )
+        knots[:, 0] = torch.clamp(mu, -1.0, 1.0)
+        aseq = knots_to_horizon(knots.reshape(M, n_knots, env.act_dim), horizon)
+
+        obs_0 = env.branch_from_snapshots(wids, sq, sv, sa, q_jitter=0.008, v_jitter=0.014)
+        o_prev2 = metric.encode_obs(obs_0[:M])
+        o_prev1 = o_prev2
+        min_d = torch.full((M,), 1e6, device=env.device)
+        best_t_w = torch.full((M,), horizon, dtype=torch.long, device=env.device)
+        any_bad = torch.zeros(M, dtype=torch.bool, device=env.device)
+
+        for t in range(horizon):
+            full_a[:M] = aseq[:, t]
+            obs_t, _, bad_t = env.step(full_a, motor_noise_override=0.01, apply_sensor_noise=False)
+            any_bad = any_bad | bad_t[:M]
+            ot_sym = metric.encode_obs(obs_t[:M])
+            if t >= 4:
+                dt = paired_delay_dist(metric, ot_sym, o_prev2, dst_o_rep, dst_p2_rep, dst_mov_rep)
+                better = (dt < min_d) & (~any_bad)
+                best_t_w = torch.where(better, torch.full_like(best_t_w, t + 1), best_t_w)
+                min_d = torch.where(better, dt, min_d)
+            o_prev2 = o_prev1
+            o_prev1 = ot_sym
+
+        end_d = paired_delay_dist(metric, ot_sym, o_prev2, dst_o_rep, dst_p2_rep, dst_mov_rep)
+        # For stationary targets, prioritize final arrival state (`0.80 * end_d`) rather than transient 1-tick jerk spikes!
+        blend = torch.where(dst_mov_rep, 0.85 * min_d + 0.15 * end_d, 0.22 * min_d + 0.78 * end_d)
+        cost = blend + torch.where(any_bad, torch.full_like(blend, 40.0), torch.zeros_like(blend))
+
+        cost_bk = cost.reshape(B, K_p)
+        aseq_bk = aseq.reshape(B, K_p, horizon, env.act_dim)
+        bt_bk = best_t_w.reshape(B, K_p)
+        top_idx = torch.topk(cost_bk, k=n_el, dim=1, largest=False).indices
+
+        for b in range(B):
+            w0 = int(top_idx[b, 0].item())
+            c0 = float(cost_bk[b, w0].item())
+            if c0 < best_costs[b]:
+                best_costs[b] = c0
+                best_seqs[b] = aseq_bk[b, w0].detach().clone()
+                best_cuts[b] = max(4, int(bt_bk[b, w0].item())) if bool(dst_mov[b].item()) else horizon
+
+        el_k = torch.gather(knots, 1, top_idx.unsqueeze(-1).unsqueeze(-1).expand(-1, -1, n_knots, env.act_dim))
+        mu = el_k.mean(dim=1)
+        std = el_k.std(dim=1).clamp(min=0.06, max=0.68)
+
+    return best_seqs, best_cuts
+
+
+@torch.no_grad()
+def verify_ball_edges_batch(
+    env: UniversalMjWarpEnv,
+    metric: ScaleFreeExafferentMetric,
+    src_balls: list[dict[str, Any]],
+    dst_balls: list[dict[str, Any]],
+    act_seqs: list[torch.Tensor],
+    cut_ts: list[int],
+    passive_archive: torch.Tensor,
+    min_p_skill: float = 0.58,
+) -> list[dict[str, Any]]:
+    """Verify `B` ball-to-ball transitions IN PARALLEL (`32` noisy + `32` random worlds per pair)."""
+    B = len(src_balls)
+    if B == 0:
+        return []
+    K_ver = 32
+    W_pair = 2 * K_ver
+    M = B * W_pair
+    assert M <= env.num_envs
+    wids = torch.arange(M, device=env.device)
+
+    H_max = max(cut_ts) + 12
+    r_fb = 2
+
+    sq = torch.stack([s["qpos"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+    sv = torch.stack([s["qvel"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+    sa = torch.stack([s["sact"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+
+    src_o = torch.stack([s["o_sym"] for s in src_balls], 0).to(env.device).unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+    dst_o_b = torch.stack([d["o_sym"] for d in dst_balls], 0).to(env.device)
+    dst_p2_b = torch.stack([d.get("o_prev2", d["o_sym"]) for d in dst_balls], 0).to(env.device)
+    dst_fl_b = torch.stack([d.get("o_flow", d["o_sym"]) for d in dst_balls], 0).to(env.device)
+    dst_mov_b = torch.tensor([bool(d.get("is_moving", False)) for d in dst_balls], dtype=torch.bool, device=env.device)
+    dst_r_b = torch.tensor([float(d["r_funnel"]) for d in dst_balls], dtype=torch.float32, device=env.device)
+    is_self_b = torch.tensor([int(s["id"]) == int(d["id"]) for s, d in zip(src_balls, dst_balls)], dtype=torch.bool, device=env.device)
+    cut_b = torch.tensor(cut_ts, dtype=torch.long, device=env.device)
+
+    dst_o_rep = dst_o_b.unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+    dst_p2_rep = dst_p2_b.unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+    dst_fl_rep = dst_fl_b.unsqueeze(1).expand(B, W_pair, -1).reshape(M, -1)
+    dst_mov_rep = dst_mov_b.unsqueeze(1).expand(B, W_pair).reshape(M)
+    r_ball_rep = torch.where(
+        dst_mov_b, torch.clamp(dst_r_b, max=1.90), torch.clamp(dst_r_b * 1.08, min=1.80, max=2.45)
+    ).unsqueeze(1).expand(B, W_pair).reshape(M)
+    is_self_rep = is_self_b.unsqueeze(1).expand(B, W_pair).reshape(M)
+    cut_rep = cut_b.unsqueeze(1).expand(B, W_pair).reshape(M)
+
+    # Pre-pack open-loop schedule & closed-loop destination reflex matrices
+    sched = torch.zeros((B, H_max, env.act_dim), device=env.device)
+    dst_hold = torch.stack([d["hold_act"] for d in dst_balls], 0).to(env.device)
+    dst_U = torch.stack(
+        [d["fb_U"] if d.get("fb_U") is not None else torch.zeros((env.act_dim, r_fb)) for d in dst_balls], 0
+    ).to(env.device)
+    dst_V = torch.stack(
+        [d["fb_V"] if d.get("fb_V") is not None else torch.zeros((env.obs_dim, r_fb)) for d in dst_balls], 0
+    ).to(env.device)
+    for b in range(B):
+        ct = min(cut_ts[b], int(act_seqs[b].shape[0]))
+        sched[b, :ct] = act_seqs[b][:ct].to(env.device)
+        sched[b, ct:] = dst_hold[b].unsqueeze(0)
+
+    rand_seq = knots_to_horizon(
+        torch.empty((B * K_ver, 4, env.act_dim), device=env.device).uniform_(-1.0, 1.0), H_max
+    ).reshape(B, K_ver, H_max, env.act_dim)
+
+    obs_cur = env.branch_from_snapshots(wids, sq, sv, sa, q_jitter=0.012, v_jitter=0.018)
+    o_prev2 = metric.encode_obs(obs_cur[:M])
+    o_prev1 = o_prev2
+
+    departed = ~is_self_rep.clone()
+    d_dst_hist: list[torch.Tensor] = []
+    mov_hit = torch.zeros(M, dtype=torch.bool, device=env.device)
+    stat_tail_sum = torch.zeros(M, device=env.device)
+    stat_tail_cnt = torch.zeros(M, device=env.device)
+    first_t = torch.full((M,), float(H_max), device=env.device)
+    peak_exc = torch.zeros(M, device=env.device)
+    any_bad = torch.zeros(M, dtype=torch.bool, device=env.device)
+    eff_sum = torch.zeros(B, device=env.device)
+    rep_qpos: list[np.ndarray] = []
+    full_a = env._neutral_action.unsqueeze(0).expand(env.num_envs, env.act_dim).clone()
+
+    dst_hold_sk = dst_hold.unsqueeze(1).expand(B, K_ver, -1).reshape(B * K_ver, -1)
+    dst_o_sk = dst_o_b.unsqueeze(1).expand(B, K_ver, -1).reshape(B * K_ver, -1)
+    dst_U_sk = dst_U.unsqueeze(1).expand(B, K_ver, -1, -1).reshape(B * K_ver, env.act_dim, r_fb)
+    dst_V_sk = dst_V.unsqueeze(1).expand(B, K_ver, -1, -1).reshape(B * K_ver, env.obs_dim, r_fb)
+    cut_sk = cut_b.unsqueeze(1).expand(B, K_ver)
+
+    for t in range(H_max):
+        obs_bw = obs_cur[:M].reshape(B, W_pair, -1)
+        o_sk_in = metric.encode_obs(obs_bw[:, :K_ver].reshape(B * K_ver, -1))
+        fb = torch.bmm(dst_U_sk, torch.bmm(dst_V_sk.transpose(1, 2), (o_sk_in - dst_o_sk).unsqueeze(-1))).squeeze(-1)
+        reflex_cmd = torch.clamp(dst_hold_sk + 0.35 * torch.tanh(fb), -1.0, 1.0).reshape(B, K_ver, -1)
+        open_cmd = sched[:, t].unsqueeze(1).expand(B, K_ver, -1)
+        use_open = (t < cut_sk).unsqueeze(-1)
+        cmd_sk = torch.where(use_open, open_cmd, reflex_cmd)
+        eff_sum += cmd_sk.pow(2).mean(dim=(1, 2))
+
+        cmd_pair = torch.cat([cmd_sk, rand_seq[:, :, t]], dim=1).reshape(M, -1)
+        full_a[:M] = cmd_pair
+        obs_cur, _, bad_t = env.step(full_a)
+        any_bad = any_bad | bad_t[:M]
+        rep_qpos.append(env.qpos[:M:W_pair].detach().cpu().numpy().copy())  # (B, nq)
+
+        o_sym = metric.encode_obs(obs_cur[:M])
+        if bool(is_self_b.any()):
+            d_src = metric.paired_dist(o_sym, src_o)
+            departed = departed | (d_src >= r_ball_rep * 1.45)
+        if passive_archive.shape[0] > 0:
+            exc_t = metric.dist_matrix(o_sym, passive_archive).min(dim=1).values
+            peak_exc = torch.maximum(peak_exc, exc_t)
+
+        d_dst = paired_delay_dist(metric, o_sym, o_prev2, dst_o_rep, dst_p2_rep, dst_mov_rep)
+        min_req = torch.where(is_self_rep, cut_rep // 2, torch.full_like(cut_rep, 3))
+
+        # 1. Moving-ball verification: 3-point tube (`o_{t-6}, o_{t-4}` matched `dst`, AND 4 ticks later `o_t` matches `dst.o_flow`!)
+        d_dst_hist.append(d_dst)
+        if t >= 6 and bool(dst_mov_b.any()):
+            was_in_dst = dst_mov_rep & departed & (d_dst_hist[t - 4] <= r_ball_rep) & (~any_bad)
+            if bool(was_in_dst.any()):
+                d_fl = metric.paired_dist(o_sym, dst_fl_rep)
+                ok_fl = was_in_dst & (d_fl <= r_ball_rep * 1.35)
+                first_t = torch.where(ok_fl & (~mov_hit), torch.full_like(first_t, float(t - 3)), first_t)
+                mov_hit = mov_hit | ok_fl
+
+        # 2. Stationary-funnel verification: sustained closed-loop capture over the last 6 dwell steps `[cut_b + 6 .. cut_b + 11]`!
+        in_stat_tail = (~dst_mov_rep) & (t >= (cut_rep + 6)) & (t < (cut_rep + 12))
+        if bool(in_stat_tail.any()):
+            stat_tail_sum = torch.where(in_stat_tail, stat_tail_sum + d_dst, stat_tail_sum)
+            stat_tail_cnt = torch.where(in_stat_tail, stat_tail_cnt + 1.0, stat_tail_cnt)
+            near_stat = (~dst_mov_rep) & departed & (d_dst <= r_ball_rep) & (~any_bad) & ((t + 1) >= min_req)
+            first_t = torch.where(near_stat & (first_t >= float(H_max)), torch.full_like(first_t, float(t + 1)), first_t)
+
+        o_prev2 = o_prev1
+        o_prev1 = o_sym
+
+    stat_hit = (~dst_mov_rep) & departed & (~any_bad) & (stat_tail_cnt > 0) & ((stat_tail_sum / torch.clamp(stat_tail_cnt, min=1.0)) <= r_ball_rep)
+    hit = torch.where(dst_mov_rep, mov_hit & (~any_bad), stat_hit)
+
+    hit_bw = hit.reshape(B, W_pair)
+    ft_bw = first_t.reshape(B, W_pair)
+    pk_bw = peak_exc.reshape(B, W_pair)
+    rep_arr = np.stack(rep_qpos, axis=1)  # (B, H_max, nq)
+
+    verified: list[dict[str, Any]] = []
+    for b in range(B):
+        p_sk = float(hit_bw[b, :K_ver].float().mean().item())
+        p_rn = float(hit_bw[b, K_ver:].float().mean().item())
+        if p_sk < min_p_skill:
+            continue
+        hit_times = ft_bw[b, :K_ver][hit_bw[b, :K_ver]]
+        t_mean = float(hit_times.mean().item()) if hit_times.numel() > 0 else float(cut_ts[b])
+        kl_prec = math.log(max(p_sk, 1e-3) / (p_rn + 0.01))
+        pk_exc = float(pk_bw[b, :K_ver].mean().item())
+        dst_h = dst_balls[b]
+        stab = float(dst_h.get("tube_coherence", 0.8)) if dst_h.get("is_moving", False) else float(dst_h["p_stay"])
+        trick_score = max(0.0, kl_prec) * pk_exc * stab
+        pad_tail = 1 if dst_h.get("is_moving", False) else 0
+        cut_out = min(H_max, max(3, int(cut_ts[b]) + pad_tail))
+        verified.append(
+            {
+                "src": int(src_balls[b]["id"]),
+                "dst": int(dst_h["id"]),
+                "act_seq": sched[b, :cut_out].detach().cpu().clone(),
+                "p_skill": p_sk,
+                "p_rand": p_rn,
+                "dt": t_mean,
+                "effort": float(eff_sum[b].item()) / max(1, H_max),
+                "risk": -math.log(max(p_sk, 1e-3)),
+                "kl_precision": max(0.0, kl_prec),
+                "peak_excursion": pk_exc,
+                "trick_score": trick_score,
+                "qpos_snippet": rep_arr[b, :cut_out].copy(),
+            }
+        )
+    return verified
+
+
+def compute_percolation_stats(V: int, edges: list[dict[str, Any]], hubs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Exact graph percolation & ergodicity diagnostics on the static Markovian ball graph."""
+    adj = np.zeros((V, V), dtype=bool)
+    np.fill_diagonal(adj, True)
+    n_dir_edges = 0
+    for e in edges:
+        u, v = int(e["src"]), int(e["dst"])
+        if u != v and not adj[u, v]:
+            n_dir_edges += 1
+        adj[u, v] = True
+
+    # Transitive closure (directed reachability)
+    reach = adj.copy()
+    for k in range(V):
+        reach |= reach[:, k : k + 1] & reach[k : k + 1, :]
+
+    # Weakly connected components
+    w_reach = adj | adj.T
+    for k in range(V):
+        w_reach |= w_reach[:, k : k + 1] & w_reach[k : k + 1, :]
+    largest_wcc = int(w_reach.sum(axis=1).max()) if V > 0 else 0
+
+    # Strongly Connected Components (`u -> v` AND `v -> u`)
+    scc_mat = reach & reach.T
+    largest_scc = int(scc_mat.sum(axis=1).max()) if V > 0 else 0
+
+    orig_reach_mask = reach[0] if V > 0 else np.zeros(0, dtype=bool)
+    n_orig_reach = int(orig_reach_mask.sum())
+    n_ret_orig = int((orig_reach_mask & reach[:, 0]).sum()) if V > 0 else 0
+    n_moving = sum(1 for h in hubs if h.get("is_moving", False))
+
+    return {
+        "n_balls": V,
+        "n_stationary": V - n_moving,
+        "n_moving": n_moving,
+        "n_unique_edges": n_dir_edges,
+        "mean_out_degree": float(n_dir_edges) / max(1, V),
+        "largest_wcc_frac": float(largest_wcc) / max(1, V),
+        "largest_scc_frac": float(largest_scc) / max(1, V),
+        "origin_reach_frac": float(n_orig_reach) / max(1, V),
+        "return_to_origin_frac": float(n_ret_orig) / max(1, n_orig_reach),
+        "reach_matrix": reach,
+        "direct_adj": adj,
+    }
+
+
+def select_knn_percolation_pairs(
+    hubs: list[dict[str, Any]],
+    perc: dict[str, Any],
+    metric: ScaleFreeExafferentMetric,
+    attempted_pairs: set[tuple[int, int]],
+    n_select: int = 64,
+    k_neighbors: int = 12,
+) -> list[tuple[int, int]]:
+    """Select `n_select` un-attempted directed `k`-NN ball pairs for roadmap percolation & cycle closure."""
+    V = len(hubs)
+    if V < 2:
+        return []
+    all_o = torch.stack([h["o_sym"] for h in hubs], 0).to(metric.device)
+    all_flow = torch.stack([h.get("o_flow", h["o_sym"]) for h in hubs], 0).to(metric.device)
+    d_oo = metric.dist_matrix(all_o, all_o).cpu().numpy()
+    d_fo = metric.dist_matrix(all_flow, all_o).cpu().numpy()
+    # Kinodynamic forward distance aligns naturally with moving balls' momentum cones!
+    d_kino = np.minimum(d_fo, 0.70 * d_fo + 0.30 * d_oo)
+    np.fill_diagonal(d_kino, 1e6)
+
+    reach = perc["reach_matrix"]
+    adj = perc["direct_adj"]
+    out_deg = adj.sum(axis=1) - 1
+    in_deg = adj.sum(axis=0) - 1
+    reach0 = reach[0]
+
+    selected: list[tuple[int, int]] = []
+    sel_set: set[tuple[int, int]] = set()
+    src_counts: dict[int, int] = {}
+    dst_counts: dict[int, int] = {}
+
+    def _can_pick(u: int, v: int, max_per_node: int = 4) -> bool:
+        if u == v or adj[u, v] or (u, v) in attempted_pairs or (u, v) in sel_set:
+            return False
+        if src_counts.get(u, 0) >= max_per_node or dst_counts.get(v, 0) >= max_per_node:
+            return False
+        return True
+
+    def _add(u: int, v: int) -> None:
+        selected.append((u, v))
+        sel_set.add((u, v))
+        src_counts[u] = src_counts.get(u, 0) + 1
+        dst_counts[v] = dst_counts.get(v, 0) + 1
+
+    # Quota 1 (~34%): Frontier Percolation Cut (`Origin-Reachable -> Unreachable`)
+    q1_target = int(round(0.34 * n_select))
+    cut_cands: list[tuple[float, int, int]] = []
+    for u in range(V):
+        if not reach0[u]:
+            continue
+        for v in range(V):
+            if reach0[v] or not _can_pick(u, v):
+                continue
+            sc = float(d_kino[u, v]) / (1.0 + 0.10 * float(hubs[v]["active_leverage"]))
+            cut_cands.append((sc, u, v))
+    cut_cands.sort(key=lambda x: x[0])
+    for _, u, v in cut_cands:
+        if len(selected) >= q1_target:
+            break
+        if _can_pick(u, v, max_per_node=3):
+            _add(u, v)
+
+    # Quota 2 (~36%): Local `k`-NN Roadmap across ALL balls (including `island -> island` & `moving <-> stationary`)
+    q2_target = len(selected) + int(round(0.36 * n_select))
+    knn_cands: list[tuple[float, int, int]] = []
+    k_eff = min(k_neighbors, V - 1)
+    for u in range(V):
+        nbrs = np.argsort(d_kino[u])[:k_eff]
+        for v_i in nbrs:
+            v = int(v_i)
+            if not _can_pick(u, v):
+                continue
+            deg_pen = (1.0 + 0.30 * float(out_deg[u])) * (1.0 + 0.20 * float(in_deg[v]))
+            mov_bonus = 0.85 if (hubs[u].get("is_moving", False) or hubs[v].get("is_moving", False)) else 1.0
+            knn_cands.append((float(d_kino[u, v]) * deg_pen * mov_bonus, u, v))
+    # Also incoming `k`-NN into high-leverage low-in-degree targets
+    for v in range(V):
+        if in_deg[v] <= 1 and hubs[v]["active_leverage"] >= 2.0:
+            preds = np.argsort(d_kino[:, v])[: min(8, V - 1)]
+            for u_i in preds:
+                u = int(u_i)
+                if _can_pick(u, v):
+                    knn_cands.append((float(d_kino[u, v]) * 0.90, u, v))
+    knn_cands.sort(key=lambda x: x[0])
+    for _, u, v in knn_cands:
+        if len(selected) >= q2_target:
+            break
+        if _can_pick(u, v, max_per_node=4):
+            _add(u, v)
+
+    # Quota 3 (~30%): Ergodic SCC Return & Cycle Closure (`v` reaches `u` without return, or `u` needs return path to #0)
+    all_pass = torch.stack([h.get("o_passive", h["o_sym"]) for h in hubs], 0).to(metric.device)
+    d_po = metric.dist_matrix(all_pass, all_o).cpu().numpy()
+    d_ret = np.minimum(d_kino, 0.65 * d_po + 0.35 * d_oo)
+    np.fill_diagonal(d_ret, 1e6)
+    ret0 = reach[:, 0]
+
+    cyc_cands: list[tuple[float, int, int]] = []
+    for u in range(V):
+        # Consider both local kinodynamic neighbors AND nearest `return-to-0` targets!
+        nbrs = set(int(x) for x in np.argsort(d_ret[u])[: min(16, V - 1)])
+        if not ret0[u]:
+            ret_targets = [v for v in range(V) if ret0[v] and v != u]
+            ret_targets.sort(key=lambda v: float(d_ret[u, v]))
+            nbrs.update(ret_targets[:4])
+        for v in nbrs:
+            if not _can_pick(u, v, max_per_node=5):
+                continue
+            closes_orig_scc = bool(reach0[u] and ret0[v] and not ret0[u])
+            closes_local_scc = bool(reach[v, u] and not reach[u, v])
+            opens_new = bool(not reach[u, v])
+            w_mult = 0.42 if closes_orig_scc else (0.55 if closes_local_scc else (0.85 if opens_new else 1.40))
+            cyc_cands.append((float(d_ret[u, v]) * w_mult, u, v))
+    cyc_cands.sort(key=lambda x: x[0])
+    for _, u, v in cyc_cands:
+        if len(selected) >= n_select:
+            break
+        if _can_pick(u, v, max_per_node=5):
+            _add(u, v)
+
+    return selected
+
+
+# ----------------------------------------------------------------------
 # 5. Scale-Free Quantile Contraction Hierarchy & Multi-Criteria APSP
 # ----------------------------------------------------------------------
 
@@ -973,6 +1573,236 @@ def build_quantile_contraction_hierarchy(
     return {"layers": layers, "top_concepts": top_concepts, "clusters": assignments, "d_mat": d_mat}
 
 
+def build_commute_medoid_hierarchy(
+    hubs: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    metric: ScaleFreeExafferentMetric,
+    max_top_concepts: int = 7,
+) -> dict[str, Any]:
+    """Recursive graph partition by Round-Trip Commute Distance `D(u->v) + D(v->u)` + Graph Medoid centers."""
+    V = len(hubs)
+    in_deg = np.zeros(V, dtype=np.float32)
+    out_deg = np.zeros(V, dtype=np.float32)
+    for e in edges:
+        if e["src"] != e["dst"]:
+            out_deg[e["src"]] += e["p_skill"]
+            in_deg[e["dst"]] += e["p_skill"]
+    for i, h in enumerate(hubs):
+        h["in_funnel"] = float(in_deg[i])
+        h["out_cone"] = float(out_deg[i])
+        stab = float(h.get("tube_coherence", 0.8)) if h.get("is_moving", False) else float(h["p_stay"])
+        h["hourglass_centrality"] = stab * math.sqrt((1.0 + float(in_deg[i])) * (1.0 + float(out_deg[i]))) * (
+            1.0 + float(h["active_leverage"])
+        )
+
+    all_o = torch.stack([h["o_sym"] for h in hubs], dim=0).to(metric.device)
+    d_sensor = metric.dist_matrix(all_o, all_o).cpu().numpy()
+    d_time, _, _ = query_apsp_custom_weight(V, edges, mode="time")
+
+    finite_uv = d_time < 1e5
+    finite_rt = finite_uv & finite_uv.T
+    d_rt = d_time + d_time.T
+    max_rt = float(d_rt[finite_rt].max()) if bool(finite_rt.any()) else 80.0
+    max_rt = max(max_rt, 30.0)
+
+    # Effective symmetric commute metric (exact round-trip control steps inside SCCs; penalized fallback across cuts)
+    d_comm = np.empty((V, V), dtype=np.float64)
+    one_way = finite_uv ^ finite_uv.T
+    min_dir = np.minimum(d_time, d_time.T)
+    d_comm[:] = 1.30 * max_rt + 3.5 * d_sensor
+    d_comm[one_way] = 0.95 * max_rt + 0.35 * min_dir[one_way] + 2.5 * d_sensor[one_way]
+    d_comm[finite_rt] = d_rt[finite_rt]
+    np.fill_diagonal(d_comm, 0.0)
+
+    # Directed family reach cost `0.65 * D(u -> v) + 0.35 * D(v -> u)` for selecting true out-reaching Medoids!
+    d_dir_eff = np.where(finite_uv, d_time, 1.15 * max_rt + 3.0 * d_sensor)
+    d_med_cost = 0.65 * d_dir_eff + 0.35 * d_dir_eff.T
+
+    # Mass-conserving multilevel coarsening: each macro-node carries the total mass of all Layer-0 balls in its family!
+    scc_sizes = finite_rt.sum(axis=1)
+    cur_mass = {
+        i: (1.0 + 0.15 * float(hubs[i]["active_leverage"])) * (1.30 if scc_sizes[i] > 1 else 0.75)
+        for i in range(V)
+    }
+
+    layers: list[dict[str, Any]] = [{"level": 0, "nodes": list(range(V))}]
+    cur_nodes = list(range(V))
+    lvl = 0
+
+    while len(cur_nodes) > max_top_concepts and lvl < 6:
+        lvl += 1
+        target_k = max(min(max_top_concepts, len(cur_nodes) - 1), int(math.ceil(len(cur_nodes) / 2.6)))
+        if target_k >= len(cur_nodes):
+            break
+
+        # 1. Exact Mass-Conserving PAM BUILD initialization
+        sub_idx = np.array(cur_nodes, dtype=np.int64)
+        node_w = np.array([cur_mass[i] for i in cur_nodes], dtype=np.float64)
+        sub_comm = d_comm[np.ix_(sub_idx, sub_idx)]
+        sub_med = d_med_cost[np.ix_(sub_idx, sub_idx)]
+        hold_pen = np.array([5.0 * (1.0 - float(hubs[i]["p_stay"])) for i in cur_nodes], dtype=np.float64)
+
+        first_pos = int(np.argmin((sub_med * node_w[None, :]).sum(axis=1) / max(node_w.sum(), 1e-6) + hold_pen))
+        med_pos = [first_pos]
+        cur_min_d = sub_comm[first_pos].copy()
+
+        while len(med_pos) < target_k:
+            best_pos = -1
+            best_gain = -1.0
+            for cand_p in range(len(cur_nodes)):
+                if cand_p in med_pos:
+                    continue
+                gain = float(np.sum(node_w * np.maximum(0.0, cur_min_d - sub_comm[cand_p])))
+                if gain > best_gain:
+                    best_gain = gain
+                    best_pos = cand_p
+            if best_pos < 0:
+                break
+            med_pos.append(best_pos)
+            cur_min_d = np.minimum(cur_min_d, sub_comm[best_pos])
+
+        medoids = [cur_nodes[p] for p in med_pos]
+
+        # 2. Mass-Weighted PAM Voronoi Refinement
+        groups: dict[int, list[int]] = {m: [] for m in medoids}
+        for _ in range(12):
+            groups = {m: [] for m in medoids}
+            for u in cur_nodes:
+                nearest_m = min(medoids, key=lambda m: float(d_comm[m, u]))
+                groups[nearest_m].append(u)
+            new_medoids: list[int] = []
+            for m in medoids:
+                fam = groups[m]
+                if not fam:
+                    new_medoids.append(m)
+                    continue
+                fam_w = np.array([cur_mass[v] for v in fam], dtype=np.float64)
+                w_tot = max(float(fam_w.sum()), 1e-6)
+                best_u = min(
+                    fam,
+                    key=lambda u: float(sum(cur_mass[v] * d_med_cost[u, v] for v in fam)) / w_tot
+                    + 5.0 * (1.0 - float(hubs[u]["p_stay"])),
+                )
+                new_medoids.append(best_u if best_u not in new_medoids else m)
+            if new_medoids == medoids:
+                break
+            medoids = new_medoids
+
+        # Propagate conserved cluster mass to next abstraction layer!
+        final_groups: dict[int, list[int]] = {m: [] for m in medoids}
+        for u in cur_nodes:
+            nearest_m = min(medoids, key=lambda m: float(d_comm[m, u]))
+            final_groups[nearest_m].append(u)
+        cur_mass = {m: sum(cur_mass[u] for u in final_groups[m]) for m in medoids}
+
+        medoids.sort(key=lambda idx: hubs[idx]["hourglass_centrality"], reverse=True)
+        layers.append({"level": lvl, "nodes": medoids})
+        cur_nodes = medoids
+
+    top_concepts = layers[-1]["nodes"]
+    assignments: dict[int, list[int]] = {c: [] for c in top_concepts}
+    for i in range(V):
+        nearest_c = min(top_concepts, key=lambda c: float(d_comm[c, i]))
+        hubs[i]["top_concept"] = int(nearest_c)
+        assignments[nearest_c].append(i)
+
+    for c in top_concepts:
+        fam = assignments[c]
+        fin_vals = [float(d_rt[c, j]) for j in fam if j != c and finite_rt[c, j]]
+        hubs[c]["commute_radius"] = float(np.mean(fin_vals)) if fin_vals else 0.0
+        hubs[c]["family_moving_cnt"] = sum(1 for j in fam if hubs[j].get("is_moving", False))
+
+    return {
+        "layers": layers,
+        "top_concepts": top_concepts,
+        "clusters": assignments,
+        "d_mat": d_sensor,
+        "d_comm": d_comm,
+    }
+
+
+def extract_natural_cycles(
+    hubs: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    metric: ScaleFreeExafferentMetric,
+    top_k: int = 3,
+) -> list[dict[str, Any]]:
+    """Post-hoc static-graph query: discover non-trivial closed directed cycles (`u -> ... -> v -> ... -> u`)."""
+    V = len(hubs)
+    if V < 2 or not edges:
+        return []
+    dist_m, nxt_m, be_m = query_apsp_custom_weight(V, edges, mode="time")
+    all_o = torch.stack([h["o_sym"] for h in hubs], 0).to(metric.device)
+    d_sens = metric.dist_matrix(all_o, all_o).cpu().numpy()
+
+    candidates: list[dict[str, Any]] = []
+    seen_sets: set[frozenset[int]] = set()
+
+    for u in range(V):
+        for v in range(u + 1, V):
+            if dist_m[u, v] >= 1e5 or dist_m[v, u] >= 1e5:
+                continue
+            if float(d_sens[u, v]) < 2.2:
+                continue
+            p_uv = extract_path(nxt_m, be_m, u, v)
+            p_vu = extract_path(nxt_m, be_m, v, u)
+            if not p_uv or not p_vu:
+                continue
+            cyc_e = p_uv + p_vu
+            if len(cyc_e) > 7:
+                continue
+            nodes_visited = [int(e["src"]) for e in cyc_e]
+            # Keep simple cycles without repeated intermediate sub-loops
+            if len(set(nodes_visited)) != len(nodes_visited):
+                continue
+            key = frozenset(nodes_visited)
+            if key in seen_sets:
+                continue
+            seen_sets.add(key)
+
+            cum_p = float(np.prod([float(e["p_skill"]) for e in cyc_e]))
+            if cum_p < 0.30:
+                continue
+            tot_steps = sum(float(e["dt"]) for e in cyc_e)
+            has_mov = any(hubs[nid].get("is_moving", False) for nid in nodes_visited)
+            max_exc = max(float(e["peak_excursion"]) for e in cyc_e)
+            max_lev = max(float(hubs[nid]["active_leverage"]) for nid in nodes_visited)
+            orig_ok = any(hubs[nid]["reachable_from_origin"] for nid in nodes_visited)
+            # Score favors reliable, compact, high-excursion / dynamic momentum cycles
+            score = (
+                cum_p
+                * (float(d_sens[u, v]) + 0.5 * max_exc + 0.35 * max_lev)
+                * (1.25 if has_mov else 1.0)
+                * (1.20 if orig_ok else 0.90)
+                / math.sqrt(max(8.0, tot_steps))
+            )
+            # Rotate cycle so it begins at an Origin-reachable node (or lowest-risk anchor)
+            start_idx = 0
+            best_anchor = -1e9
+            for idx_n, nid in enumerate(nodes_visited):
+                anch = (10.0 if hubs[nid]["reachable_from_origin"] else 0.0) + float(hubs[nid]["p_stay"])
+                if anch > best_anchor:
+                    best_anchor = anch
+                    start_idx = idx_n
+            cyc_rot = cyc_e[start_idx:] + cyc_e[:start_idx]
+            candidates.append(
+                {
+                    "start_node": int(cyc_rot[0]["src"]),
+                    "nodes": [int(e["src"]) for e in cyc_rot] + [int(cyc_rot[0]["src"])],
+                    "edges": cyc_rot,
+                    "period_steps": tot_steps,
+                    "lap_prob": cum_p,
+                    "span_sigma1": float(d_sens[u, v]),
+                    "has_moving_ball": has_mov,
+                    "origin_reachable": bool(hubs[int(cyc_rot[0]["src"])]["reachable_from_origin"]),
+                    "score": score,
+                }
+            )
+
+    candidates.sort(key=lambda c: c["score"], reverse=True)
+    return candidates[:top_k]
+
+
 def query_apsp_custom_weight(
     V: int,
     edges: list[dict[str, Any]],
@@ -1042,6 +1872,8 @@ def execute_path_noisy_continuous(
     sensor_noise: float = 0.02,
     hold_steps: int = 30,
     seed: int = 77,
+    nxt_mat: np.ndarray | None = None,
+    best_edge_map: dict[tuple[int, int], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Execute `path_edges` continuously in forward noisy physics (`0` mid-path teleports!)."""
     env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=sensor_noise, randomize_reset=False)
@@ -1051,6 +1883,7 @@ def execute_path_noisy_continuous(
     if start_hub_id == 0:
         q_trace = [env.data.qpos.astype(np.float32).copy()]
         z_trace = [float(env.data.body(env._top_body_name).xpos[2])]
+        xy_start = env.data.body(env._root_name).xpos[:2].copy()
         for _ in range(8):
             obs, _, _, _, info = env.step(env._neutral_action)
             q_trace.append(info["qpos"].copy())
@@ -1067,18 +1900,44 @@ def execute_path_noisy_continuous(
         obs = env._get_obs()
         q_trace = [env.data.qpos.astype(np.float32).copy()]
         z_trace = [float(env.data.body(env._top_body_name).xpos[2])]
+        xy_start = env.data.body(env._root_name).xpos[:2].copy()
+
+    o_init = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
+    o_prev2 = o_init.clone()
+    o_prev1 = o_init.clone()
 
     hops_hit = 0
     airborne_ticks = 0
-    for e in path_edges:
+    goal_id = int(path_edges[-1]["dst"]) if path_edges else start_hub_id
+    all_ho = torch.stack([h["o_sym"] for h in hubs], 0).to(metric.device) if nxt_mat is not None else None
+    queue_edges = list(path_edges)
+    max_attempts = max(len(queue_edges), len(queue_edges) + (6 if nxt_mat is not None else 0))
+    attempts = 0
+
+    while queue_edges and attempts < max_attempts:
+        e = queue_edges.pop(0)
+        attempts += 1
         dst = hubs[e["dst"]]
         dst_o = dst["o_sym"].to(metric.device).unsqueeze(0)
-        r_mac = max(float(dst["r_funnel"]) * 1.30, 2.2)
+        dst_p2 = dst.get("o_prev2", dst["o_sym"]).to(metric.device).unsqueeze(0)
+        is_mov = bool(dst.get("is_moving", False))
+        mov_mask = torch.tensor([is_mov], dtype=torch.bool, device=metric.device)
+        r_mac = min(float(dst["r_funnel"]) * 1.15, 2.15) if is_mov else max(float(dst["r_funnel"]) * 1.15, 1.85)
         aseq = e["act_seq"].numpy()
+        # If `act_seq` stored padded hold tail (legacy checkpoints), switch to closed-loop reflex on the constant tail!
+        open_len = len(aseq)
+        if not is_mov and open_len > 14:
+            h_np = dst["hold_act"].numpy()
+            while open_len > 6 and float(np.max(np.abs(aseq[open_len - 1] - h_np))) < 1e-5:
+                open_len -= 1
+        extra_pad = 4 if is_mov else 14
+        min_hit_t = 3 if is_mov else max(4, open_len)
+        consec_in = 0
+        req_consec = 1 if is_mov else 3
         hit_this = False
-        for t in range(len(aseq) + 12):
+        for t in range(open_len + extra_pad):
             o_in = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
-            if t < len(aseq):
+            if t < open_len:
                 cmd = aseq[t]
             else:
                 cmd = apply_hub_reflex(dst, o_in, metric.device).squeeze(0).cpu().numpy()
@@ -1089,24 +1948,51 @@ def execute_path_noisy_continuous(
             if int(info["observer"]["active_contacts"]) == 0:
                 airborne_ticks += 1
             o_s = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
-            if float(metric.paired_dist(o_s, dst_o).item()) <= r_mac and t >= max(2, len(aseq) // 2):
+            d_del = float(paired_delay_dist(metric, o_s, o_prev2, dst_o, dst_p2, mov_mask).item())
+            o_prev2 = o_prev1
+            o_prev1 = o_s
+            if d_del <= r_mac and (t + 1) >= min_hit_t:
+                consec_in += 1
+            else:
+                consec_in = 0
+            if consec_in >= req_consec:
                 hit_this = True
-                for _ in range(5):
-                    o_h = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
-                    c_ref = apply_hub_reflex(dst, o_h, metric.device).squeeze(0).cpu().numpy()
-                    c_h = np.clip(c_ref + motor_noise * rng.standard_normal(cmd.shape).astype(np.float32), -1.0, 1.0)
-                    obs, _, _, _, info = env.step(c_h)
-                    q_trace.append(info["qpos"].copy())
-                    z_trace.append(float(info["observer"]["top_z"]))
+                # Momentum-preserving coarticulation: 0 braking ticks at moving balls, 3 settle ticks at funnels!
+                if not is_mov:
+                    for _ in range(3):
+                        o_h = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
+                        c_ref = apply_hub_reflex(dst, o_h, metric.device).squeeze(0).cpu().numpy()
+                        c_h = np.clip(c_ref + motor_noise * rng.standard_normal(cmd.shape).astype(np.float32), -1.0, 1.0)
+                        obs, _, _, _, info = env.step(c_h)
+                        q_trace.append(info["qpos"].copy())
+                        z_trace.append(float(info["observer"]["top_z"]))
+                        o_s2 = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
+                        o_prev2 = o_prev1
+                        o_prev1 = o_s2
                 break
         if hit_this:
             hops_hit += 1
+            if int(e["dst"]) == goal_id and not queue_edges:
+                break
+        elif nxt_mat is not None and best_edge_map is not None and all_ho is not None:
+            # Closed-loop Markovian ball re-localization: find nearest ball that can reach `goal_id` and re-route!
+            d_all = metric.dist_matrix(o_prev1, all_ho).squeeze(0).cpu().numpy()
+            valid_bs = [b for b in range(len(hubs)) if b == goal_id or nxt_mat[b, goal_id] >= 0]
+            if valid_bs:
+                cur_b = min(valid_bs, key=lambda b: float(d_all[b]))
+                if cur_b == goal_id and float(d_all[cur_b]) <= r_mac * 1.2:
+                    hops_hit += 1
+                    break
+                reroute = extract_path(nxt_mat, best_edge_map, cur_b, goal_id)
+                if reroute:
+                    queue_edges = reroute
 
     fin_hub = hubs[path_edges[-1]["dst"]] if path_edges else hubs[0]
     fin_o = fin_hub["o_sym"].to(metric.device).unsqueeze(0)
     r_fin = max(float(fin_hub["r_funnel"]) * 1.35, 2.3)
     dwell_ok = 0
-    for _ in range(hold_steps):
+    eff_hold = 0 if fin_hub.get("is_moving", False) else hold_steps
+    for _ in range(eff_hold):
         o_h = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=metric.device))
         c_ref = apply_hub_reflex(fin_hub, o_h, metric.device).squeeze(0).cpu().numpy()
         c_h = np.clip(
@@ -1121,24 +2007,31 @@ def execute_path_noisy_continuous(
         if float(metric.paired_dist(o_s, fin_o).item()) <= r_fin:
             dwell_ok += 1
 
+    xy_end = env.data.body(env._root_name).xpos[:2].copy()
+    xy_disp = float(np.linalg.norm(xy_end - xy_start))
     env.close()
     return {
         "qpos_trace": np.stack(q_trace, axis=0),
         "peak_z": float(max(z_trace)),
-        "final_z": float(np.mean(z_trace[-max(1, hold_steps // 2) :])),
+        "final_z": float(np.mean(z_trace[-max(1, max(4, eff_hold // 2)) :])),
         "hops_hit": hops_hit,
-        "total_hops": len(path_edges),
-        "hold_pct": 100.0 * dwell_ok / max(1, hold_steps),
+        "total_hops": max(len(path_edges), attempts),
+        "hold_pct": (100.0 * dwell_ok / max(1, eff_hold)) if eff_hold > 0 else 100.0,
         "airborne_ticks": airborne_ticks,
+        "xy_disp": xy_disp,
     }
 
 
 def classify_concept_role(h: dict[str, Any], max_lev: float) -> str:
+    if h.get("is_moving", False):
+        return "Dynamic Momentum Medoid"
     lev_ratio = h["active_leverage"] / max(max_lev, 1e-3)
     if h["id"] == 0 or lev_ratio < 0.20:
         return "Passive Sink / Rest"
-    if lev_ratio >= 0.58 and h["p_stay"] >= 0.75:
+    if lev_ratio >= 0.58 and h["p_stay"] >= 0.70:
         return "High-Leverage Balance Hub"
+    if h.get("family_moving_cnt", 0) >= 2:
+        return "Cyclic / Gait Family Medoid"
     if h["out_cone"] >= h["in_funnel"] + 0.5:
         return "Poised Launch Hub"
     return "Stepping-Stone Saddle"
@@ -1156,8 +2049,8 @@ def render_concept_cards(
     m, d = env.model, env.data
     renderer = mujoco.Renderer(m, 260, 290)
     cam = mujoco.MjvCamera()
-    cam.distance = 2.25 if "humanoid" in robot else 2.4
-    cam.elevation = -20.0
+    cam.distance = 1.50 if robot == "snake" else (2.55 if robot == "rover" else 2.25)
+    cam.elevation = -22.0
     cam.azimuth = 128.0
 
     max_lev = max((h["active_leverage"] for h in hubs), default=1.0)
@@ -1180,9 +2073,14 @@ def render_concept_cards(
         share = 100.0 * len(clusters[cid]) / max(1, len(hubs))
         dr.text((10, 266), f"Concept C{rank_i} (Hub #{cid}) [{reach_tag}]", fill=(245, 215, 110))
         dr.text((10, 286), f"Role: {role}", fill=(220, 230, 245))
+        stab_txt = (
+            f"Tube={100*h.get('tube_coherence', 0.8):.0f}%(MOV)"
+            if h.get("is_moving", False)
+            else f"Hold={100*h['p_stay']:.0f}%"
+        )
         dr.text(
             (10, 306),
-            f"Leverage={h['active_leverage']:.1f} | Hold={100*h['p_stay']:.0f}% | Funnel={share:.0f}%",
+            f"Lev={h['active_leverage']:.1f} | {stab_txt} | Fam={share:.0f}%",
             fill=(170, 225, 185),
         )
         dr.text(
@@ -1224,8 +2122,8 @@ def render_Labeled_filmstrip_rows(
     m, d = env.model, env.data
     renderer = mujoco.Renderer(m, 230, 280)
     cam = mujoco.MjvCamera()
-    cam.distance = 2.25
-    cam.elevation = -20.0
+    cam.distance = 1.55 if robot == "snake" else (2.60 if robot == "rover" else 2.25)
+    cam.elevation = -22.0
     cam.azimuth = 128.0
 
     full_rows = []
@@ -1291,7 +2189,7 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
 
     # 1. Calibrate quiescent pairwise distance scale `sigma_1` & Von Holst weights using smooth ramps
     cal_rng = np.random.default_rng(args.seed + 999)
-    if args.mode == "global_hybrid":
+    if args.mode in ("global_hybrid", "kinodynamic_prm"):
         sq_cal, sv_cal, sa_cal = sample_generic_valid_states(args.robot, 64, [], cal_rng)
         rep = N // 64
         env.branch_from_snapshots(
@@ -1332,9 +2230,13 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
             "sact": snap0["smoothed_action"][0].cpu(),
             "hold_act": env._neutral_action.cpu(),
             "o_sym": o0_sym,
+            "o_prev2": o0_sym.clone(),
+            "o_flow": o0_sym.clone(),
             "o_passive": o0_sym.clone(),
+            "is_moving": False,
             "r_funnel": 2.4,
             "p_stay": 1.0,
+            "tube_coherence": 1.0,
             "active_leverage": 0.0,
             "effort": float(env._neutral_action.pow(2).mean().item()),
             "observer": {
@@ -1350,28 +2252,47 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
     ]
     edges: list[dict[str, Any]] = []
     passive_sinks: list[torch.Tensor] = [o0_sym.to(device)]
+    attempted_pairs: set[tuple[int, int]] = set()
+    percolation_history: list[dict[str, Any]] = []
 
     def _try_admit_hubs(verified_list: list[dict[str, Any]]) -> list[int]:
         admitted_ids: list[int] = []
+        n_mov_cur = sum(1 for h in hubs if h.get("is_moving", False))
         for vh in verified_list:
+            is_mov = bool(vh.get("is_moving", False))
             vo = vh["o_sym"].to(device).unsqueeze(0)
+            vprev = vh.get("o_prev2", vh["o_sym"]).to(device).unsqueeze(0)
             vp = vh["o_passive"].to(device).unsqueeze(0)
             all_ho = torch.stack([h["o_sym"] for h in hubs], dim=0).to(device)
-            d_to_existing = metric.dist_matrix(vo, all_ho).squeeze(0)
-            min_d, nearest_idx = float(d_to_existing.min().item()), int(d_to_existing.argmin().item())
 
-            # Passive Basin Collapse: reversible floor poses (`I_tipping < 2.2`) merge aggressively!
-            is_low_lev = vh["active_leverage"] < 2.2
-            merge_thresh = 3.4 if is_low_lev else 1.55
-            if min_d < merge_thresh:
-                admitted_ids.append(nearest_idx)
-                continue
-
-            if is_low_lev:
-                p_mat = metric.dist_matrix(vp, torch.stack(passive_sinks, dim=0)).squeeze(0)
-                if float(p_mat.min().item()) < 2.4 and len(hubs) > 8:
+            if is_mov:
+                all_hp = torch.stack([h.get("o_prev2", h["o_sym"]) for h in hubs], dim=0).to(device)
+                d_delay_all = 0.65 * metric.dist_matrix(vo, all_ho).squeeze(0) + 0.35 * metric.dist_matrix(
+                    vprev, all_hp
+                ).squeeze(0)
+                min_d, nearest_idx = float(d_delay_all.min().item()), int(d_delay_all.argmin().item())
+                if min_d < 2.25 or n_mov_cur >= 45 or len(hubs) >= 195:
+                    admitted_ids.append(nearest_idx)
                     continue
-                passive_sinks.append(vp.squeeze(0).detach())
+                n_mov_cur += 1
+            else:
+                d_to_existing = metric.dist_matrix(vo, all_ho).squeeze(0)
+                min_d, nearest_idx = float(d_to_existing.min().item()), int(d_to_existing.argmin().item())
+                # Passive Basin Collapse: reversible floor poses (`I_tipping < 2.2`) merge aggressively!
+                is_low_lev = vh["active_leverage"] < 2.2
+                merge_thresh = 3.4 if is_low_lev else 1.55
+                if min_d < merge_thresh:
+                    admitted_ids.append(nearest_idx)
+                    continue
+                if len(hubs) >= 185 and (is_low_lev or vh["active_leverage"] < 3.5 or len(hubs) >= 205):
+                    admitted_ids.append(nearest_idx)
+                    continue
+                if is_low_lev:
+                    p_mat = metric.dist_matrix(vp, torch.stack(passive_sinks, dim=0)).squeeze(0)
+                    if float(p_mat.min().item()) < 2.4 and len(hubs) > 8:
+                        admitted_ids.append(nearest_idx)
+                        continue
+                    passive_sinks.append(vp.squeeze(0).detach())
 
             new_id = len(hubs)
             vh["id"] = new_id
@@ -1402,6 +2323,274 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
 
     for rnd in range(1, args.rounds + 1):
         p_arch = torch.stack(passive_sinks[-64:], dim=0)
+
+        if args.mode == "kinodynamic_prm":
+            # ==================================================================
+            # Mode C: Unified Static Markovian Error-Ball Graph (`Kinodynamic PRM`)
+            #   1. Dissipative Manifold-Collapse Seeding (retaining BOTH stationary funnels & `v != 0` moving balls)
+            #   2. Short Local Neighborhood Expansion from ALL under-explored balls (Origin + Islands)
+            #   3. GPU-Batched `k`-NN Directed Local Steering (`16` pairs x `64` worlds in parallel)
+            # ==================================================================
+            w_all = torch.arange(N, device=device)
+            if len(hubs) < 185:
+                # 1A. Closed-Loop "Falling-Cat" Reflex Contraction directly on zero-velocity global seeds
+                #     (catches unstable high-leverage saddles BEFORE open-loop gravity collapse destroys them!)
+                if rnd == 1 or rnd % 2 == 0:
+                    n_cat = 192 if rnd == 1 else 48
+                    sq_c, sv_c, sa_c = sample_generic_valid_states(args.robot, n_cat, hubs, rng, with_velocity=False)
+                    wc = torch.arange(n_cat, device=device)
+                    obs_c0 = env.branch_from_snapshots(wc, sq_c, sv_c, sa_c)
+                    oc_sym = metric.encode_obs(obs_c0[:n_cat])
+                    cat_cands = [
+                        {
+                            "qpos": sq_c[i],
+                            "qvel": sv_c[i],
+                            "sact": sa_c[i],
+                            "o_sym": oc_sym[i],
+                            "parent_hub": -1,
+                            "traj_acts": None,
+                            "reachable_from_origin": False,
+                        }
+                        for i in range(n_cat)
+                    ]
+                    v_cat = cat_righting_contraction_and_verify(
+                        env, metric, cat_cands, p_arch, cem_iters=6, horizon=18, min_p_stay=0.62
+                    )
+                    sim_steps += n_cat * 32 * (6 * 18 + 38)
+                    _try_admit_hubs(v_cat)
+
+                # 1B. Short Dissipative Manifold-Collapse Rollout (`T_col = 8` steps) to harvest Moving Momentum Balls
+                n_seeds = 64
+                sq_s, sv_s, sa_s = sample_generic_valid_states(args.robot, n_seeds, hubs, rng, with_velocity=True)
+                rep_s = max(1, N // n_seeds)
+                M_s = n_seeds * rep_s
+                q_rep = sq_s.repeat_interleave(rep_s, dim=0)[:M_s].to(device)
+                v_rep = sv_s.repeat_interleave(rep_s, dim=0)[:M_s].to(device)
+                a_rep = sa_s.repeat_interleave(rep_s, dim=0)[:M_s].to(device)
+                env.branch_from_snapshots(torch.arange(M_s, device=device), q_rep, v_rep, a_rep)
+
+                T_col = 8
+                prop_col = sample_stage_proposals(N, T_col, env.act_dim, env.smoothed_action.clone(), device)
+                col_obs = torch.empty((N, T_col, env.obs_dim), device=device)
+                any_bad_col = torch.zeros(N, dtype=torch.bool, device=device)
+                for t in range(T_col):
+                    obs_t, _, bad_t = env.step(prop_col[:, t], motor_noise_override=0.0, apply_sensor_noise=False)
+                    col_obs[:, t] = obs_t
+                    any_bad_col = any_bad_col | bad_t
+                sim_steps += N * T_col
+                metric.calibrate_and_update(col_obs[::2], prop_col[::2], is_random_walk=False, update_rms=False)
+                snap_mid = env.get_snapshots()
+
+                # Harvest coherent MOVING error balls (`t = 7` with `o_prev2` from `t = 5`)
+                o_m7 = metric.encode_obs(col_obs[:, 7])
+                o_m5 = metric.encode_obs(col_obs[:, 5])
+                spd_m = metric.paired_dist(o_m7, o_m5)
+                all_ho = torch.stack([h["o_sym"] for h in hubs], 0).to(device)
+                nov_m = metric.dist_matrix(o_m7, all_ho).min(dim=1).values
+                exc_m = metric.dist_matrix(o_m7, p_arch).min(dim=1).values
+                valid_mov = (~any_bad_col) & (spd_m >= 0.95)
+                sc_mov_a = torch.where(valid_mov, exc_m + 0.5 * spd_m, torch.full_like(spd_m, -20.0))
+                sc_mov_b = torch.where(valid_mov, nov_m, torch.full_like(nov_m, -20.0))
+                n_mov_pick = 18 if rnd == 1 else 10
+                mov_idx = select_niche_survivors(sc_mov_a, sc_mov_b, o_m7, metric, n_mov_pick)
+                mov_cands = [
+                    {
+                        "qpos": snap_mid["qpos"][idx].detach().cpu(),
+                        "qvel": snap_mid["qvel"][idx].detach().cpu(),
+                        "sact": snap_mid["smoothed_action"][idx].detach().cpu(),
+                        "o_sym": o_m7[idx].detach().cpu(),
+                        "o_prev2": o_m5[idx].detach().cpu(),
+                        "parent_hub": -1,
+                        "traj_acts": None,
+                    }
+                    for idx in mov_idx
+                    if bool(valid_mov[idx].item())
+                ]
+                v_mov = verify_moving_balls_batch(env, metric, mov_cands, p_arch, flow_steps=6)
+                sim_steps += len(mov_cands) * 32 * 6
+                _try_admit_hubs(v_mov)
+
+            # 2. Local Neighborhood Burst from 16 under-visited balls across BOTH Origin-component & Islands
+            all_scores = [
+                (h["active_leverage"] + 1.2)
+                * (1.3 if h["reachable_from_origin"] else 1.0)
+                / math.sqrt(1.0 + h["visits"])
+                for h in hubs
+            ]
+            chosen_balls = [hubs[i] for i in np.argsort(-np.array(all_scores))[: min(16, len(hubs))]]
+            for cb in chosen_balls:
+                cb["visits"] += 1
+            b_rids = np.array([chosen_balls[i % len(chosen_balls)]["id"] for i in range(N)], dtype=np.int64)
+            bq = torch.stack([hubs[rid]["qpos"] for rid in b_rids], 0).to(device)
+            bv = torch.stack([hubs[rid]["qvel"] for rid in b_rids], 0).to(device)
+            bsa = torch.stack([hubs[rid]["sact"] for rid in b_rids], 0).to(device)
+            bbase = torch.stack([hubs[rid]["hold_act"] for rid in b_rids], 0).to(device)
+
+            H_loc = 14
+            env.branch_from_snapshots(w_all, bq, bv, bsa, q_jitter=0.005)
+            loc_acts = sample_stage_proposals(N, H_loc, env.act_dim, bbase, device)
+            loc_obs = torch.empty((N, H_loc, env.obs_dim), device=device)
+            loc_bad = torch.zeros(N, dtype=torch.bool, device=device)
+            for t in range(H_loc):
+                ot, _, bt = env.step(loc_acts[:, t], motor_noise_override=0.0, apply_sensor_noise=False)
+                loc_obs[:, t] = ot
+                loc_bad = loc_bad | bt
+            sim_steps += N * H_loc
+            loc_snaps = env.get_snapshots()
+            o_loc_end = metric.encode_obs(loc_obs[:, -1])
+            o_loc_p2 = metric.encode_obs(loc_obs[:, -3])
+            all_ho = torch.stack([h["o_sym"] for h in hubs], 0).to(device)
+            d_loc_mat = metric.dist_matrix(o_loc_end, all_ho)
+            nov_loc = torch.where(~loc_bad, d_loc_mat.min(dim=1).values, torch.full((N,), -10.0, device=device))
+
+            # Admit up to 12 novel stationary funnels + 8 novel moving balls from local neighborhood expansion
+            if len(hubs) < 190:
+                lev_loc, _, _ = probe_active_leverage_batch(
+                    env, metric, loc_snaps["qpos"], loc_snaps["qvel"], loc_snaps["smoothed_action"], o_loc_end, p_arch, probe_steps=8
+                )
+                sim_steps += N * 16
+                loc_picks = select_niche_survivors(lev_loc, nov_loc, o_loc_end, metric, 14)
+                loc_stat_cands = [
+                    {
+                        "qpos": loc_snaps["qpos"][i].detach().cpu(),
+                        "qvel": loc_snaps["qvel"][i].detach().cpu(),
+                        "sact": loc_snaps["smoothed_action"][i].detach().cpu(),
+                        "o_sym": o_loc_end[i].detach().cpu(),
+                        "parent_hub": int(b_rids[i]),
+                        "traj_acts": loc_acts[i].detach().cpu(),
+                    }
+                    for i in loc_picks
+                    if not bool(loc_bad[i].item())
+                ]
+                v_loc_s = cat_righting_contraction_and_verify(
+                    env, metric, loc_stat_cands, p_arch, cem_iters=4, horizon=14, min_p_stay=0.60
+                )
+                sim_steps += len(loc_stat_cands) * 32 * (4 * 14 + 38)
+                adm_s = _try_admit_hubs(v_loc_s)
+
+                spd_loc = metric.paired_dist(o_loc_end, o_loc_p2)
+                mov_mask_l = (~loc_bad) & (spd_loc >= 0.95) & (nov_loc >= 2.0)
+                if int(mov_mask_l.sum().item()) > 0:
+                    m_sc = torch.where(mov_mask_l, nov_loc + 0.5 * spd_loc, torch.full_like(nov_loc, -20.0))
+                    m_picks = select_niche_survivors(m_sc, spd_loc, o_loc_end, metric, 10)
+                    loc_mov_cands = [
+                        {
+                            "qpos": loc_snaps["qpos"][i].detach().cpu(),
+                            "qvel": loc_snaps["qvel"][i].detach().cpu(),
+                            "sact": loc_snaps["smoothed_action"][i].detach().cpu(),
+                            "o_sym": o_loc_end[i].detach().cpu(),
+                            "o_prev2": o_loc_p2[i].detach().cpu(),
+                            "parent_hub": int(b_rids[i]),
+                            "traj_acts": loc_acts[i].detach().cpu(),
+                        }
+                        for i in m_picks
+                        if bool(mov_mask_l[i].item())
+                    ]
+                    v_loc_m = verify_moving_balls_batch(env, metric, loc_mov_cands, p_arch, flow_steps=6)
+                    sim_steps += len(loc_mov_cands) * 32 * 6
+                    adm_m = _try_admit_hubs(v_loc_m)
+                else:
+                    v_loc_m, adm_m = [], []
+
+                # Batch-verify direct parent -> child local rollout edges
+                dir_srcs, dir_dsts, dir_seqs, dir_cuts = [], [], [], []
+                for vh, hid in list(zip(v_loc_s, adm_s)) + list(zip(v_loc_m, adm_m)):
+                    pid = int(vh.get("parent_hub", -1))
+                    if pid >= 0 and pid != hid and vh.get("traj_acts") is not None:
+                        dir_srcs.append(hubs[pid])
+                        dir_dsts.append(hubs[hid])
+                        dir_seqs.append(vh["traj_acts"])
+                        dir_cuts.append(int(vh["traj_acts"].shape[0]))
+                B_max_v = max(1, N // 64)
+                for c0 in range(0, len(dir_srcs), B_max_v):
+                    c1 = min(len(dir_srcs), c0 + B_max_v)
+                    ve = verify_ball_edges_batch(
+                        env, metric, dir_srcs[c0:c1], dir_dsts[c0:c1], dir_seqs[c0:c1], dir_cuts[c0:c1], p_arch
+                    )
+                    sim_steps += (c1 - c0) * 64 * 32
+                    edges.extend(ve)
+
+            # 3. GPU-Batched `k`-NN Directed Local Steering Percolation (`args.knn_pairs` pairs per round!)
+            p_arch = torch.stack(passive_sinks[-64:], dim=0)
+            _recompute_origin_reachability()
+            perc_mid = compute_percolation_stats(len(hubs), edges, hubs)
+            knn_pairs = select_knn_percolation_pairs(
+                hubs, perc_mid, metric, attempted_pairs, n_select=args.knn_pairs, k_neighbors=12
+            )
+            attempted_pairs.update(knn_pairs)
+            B_chunk = max(1, min(16, N // 64))
+            for p0 in range(0, len(knn_pairs), B_chunk):
+                sub_p = knn_pairs[p0 : p0 + B_chunk]
+                s_balls = [hubs[u] for u, _ in sub_p]
+                d_balls = [hubs[v] for _, v in sub_p]
+                # First chunk is Quota 1 Frontier Cut -> slightly longer 36-step horizon to cross narrow passages!
+                h_st = 36 if p0 == 0 else 26
+                nk_st = 6 if p0 == 0 else 5
+                st_seqs, st_cuts = steer_knn_pairs_batch(
+                    env, metric, s_balls, d_balls, horizon=h_st, n_knots=nk_st, cem_iters=7
+                )
+                sim_steps += N * 7 * h_st
+                ver_knn = verify_ball_edges_batch(
+                    env, metric, s_balls, d_balls, st_seqs, st_cuts, p_arch, min_p_skill=0.58
+                )
+                sim_steps += len(sub_p) * 64 * (max(st_cuts) + 12)
+                edges.extend(ver_knn)
+
+            # 4. 1 High-Leverage Dynamic Excursion Probe
+            _recompute_origin_reachability()
+            stat_reach = sorted(
+                [h for h in hubs if h["reachable_from_origin"] and not h.get("is_moving", False)],
+                key=lambda h: h["active_leverage"],
+                reverse=True,
+            )
+            if stat_reach:
+                l_hub = stat_reach[rnd % min(4, len(stat_reach))]
+                t_seq, land_id = optimize_trick_excursion_cem(env, metric, l_hub, hubs, p_arch, horizon=26, cem_iters=5)
+                sim_steps += N * 5 * 26
+                ed_t = verify_macro_edge_noisy(env, metric, l_hub, hubs[land_id], t_seq, p_arch)
+                sim_steps += 64 * 40
+                if ed_t is not None:
+                    edges.append(ed_t)
+
+            _recompute_origin_reachability()
+            if rnd % 2 == 0 and device.type == "cuda":
+                gc.collect()
+                torch.cuda.empty_cache()
+
+            perc_end = compute_percolation_stats(len(hubs), edges, hubs)
+            elapsed = time.perf_counter() - t_start
+            reach_now = [h for h in hubs if h["reachable_from_origin"]]
+            max_z_reach = max((h["observer"]["top_z"] for h in reach_now), default=0.0)
+            max_z_all = max((h["observer"]["top_z"] for h in hubs), default=0.0)
+            max_lev_r = max((h["active_leverage"] for h in reach_now), default=0.0)
+            best_tr = max((e["trick_score"] for e in edges), default=0.0)
+            rec = {
+                "round": rnd,
+                "elapsed_s": elapsed,
+                "sim_steps": sim_steps,
+                "n_balls": perc_end["n_balls"],
+                "n_stationary": perc_end["n_stationary"],
+                "n_moving": perc_end["n_moving"],
+                "n_unique_edges": perc_end["n_unique_edges"],
+                "mean_out_degree": perc_end["mean_out_degree"],
+                "largest_wcc_frac": perc_end["largest_wcc_frac"],
+                "largest_scc_frac": perc_end["largest_scc_frac"],
+                "origin_reach_frac": perc_end["origin_reach_frac"],
+                "return_to_origin_frac": perc_end["return_to_origin_frac"],
+                "max_z_reach": max_z_reach,
+                "max_z_all": max_z_all,
+                "max_lev_reach": max_lev_r,
+            }
+            percolation_history.append(rec)
+            print(
+                f"round {rnd:2d}/{args.rounds} ({elapsed:5.1f}s, {sim_steps/1e6:5.2f}M) | "
+                f"balls={perc_end['n_balls']:3d}(S={perc_end['n_stationary']},M={perc_end['n_moving']}) "
+                f"edges={perc_end['n_unique_edges']:3d}(<k>={perc_end['mean_out_degree']:.2f}) | "
+                f"WCC={100*perc_end['largest_wcc_frac']:4.0f}% SCC={100*perc_end['largest_scc_frac']:4.0f}% "
+                f"Orig={100*perc_end['origin_reach_frac']:4.0f}%(Ret={100*perc_end['return_to_origin_frac']:3.0f}%) | "
+                f"maxZ={max_z_reach:.3f}/{max_z_all:.3f}m"
+            )
+            continue
 
         # Optional Mode B: Valid-State Seeding + Falling-Cat Contraction (256 broad seeds in Round 1, 64 tunneling/global on even rounds)
         if args.mode == "global_hybrid" and (rnd == 1 or rnd % 2 == 0):
@@ -1630,8 +2819,11 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
             f"maxLev_reach={max_lev_r:5.2f} | maxZ_reach={max_z_reach:.3f}m (all={max_z_all:.3f}m) | bestTrick={best_tr:5.1f}"
         )
 
-    # Build Scale-Free Quantile Contraction Hierarchy (`<= 7` Top-Level Concepts)
-    hier = build_quantile_contraction_hierarchy(hubs, edges, metric, max_top_concepts=7)
+    # Build Hierarchy (`Commute-Distance k-Medoids` for `kinodynamic_prm`, `Quantile Contraction` otherwise)
+    if args.mode == "kinodynamic_prm":
+        hier = build_commute_medoid_hierarchy(hubs, edges, metric, max_top_concepts=7)
+    else:
+        hier = build_quantile_contraction_hierarchy(hubs, edges, metric, max_top_concepts=7)
     top_ids = hier["top_concepts"]
 
     print("\n" + "=" * 78)
@@ -1643,17 +2835,25 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
         h = hubs[hid]
         role = classify_concept_role(h, max_lev_all)
         share = 100.0 * len(hier["clusters"][hid]) / max(1, len(hubs))
+        stab_str = (
+            f"Tube={100*h.get('tube_coherence', 0.8):3.0f}%(MOV)"
+            if h.get("is_moving", False)
+            else f"Hold={100*h['p_stay']:3.0f}%     "
+        )
+        comm_r = float(h.get("commute_radius", 0.0))
         print(
-            f"  Concept C{ci} (Hub #{hid:2d}, {'REACHABLE' if h['reachable_from_origin'] else 'ISLAND   '}): "
-            f"{role:25s} | Lev={h['active_leverage']:5.2f} Hold={100*h['p_stay']:3.0f}% "
-            f"Funnel={share:4.1f}% Effort={h['effort']:.2f} | [z={h['observer']['top_z']:.3f}m, c={h['observer']['active_contacts']}]"
+            f"  Concept C{ci} (Ball #{hid:3d}, {'REACHABLE' if h['reachable_from_origin'] else 'ISLAND   '}): "
+            f"{role:27s} | Lev={h['active_leverage']:5.2f} {stab_str} "
+            f"Fam={share:4.1f}%(CommR={comm_r:4.1f}) | [z={h['observer']['top_z']:.3f}m, c={h['observer']['active_contacts']}]"
         )
 
     # Render Concept Cards
     render_concept_cards(args.robot, hubs, hier, out_dir / "concept_cards.png")
 
-    # Multi-Criteria APSP Queries from Origin (#0) to Highest-Leverage Reachable Hub!
-    reach_non0 = [h for h in hubs if h["reachable_from_origin"] and h["id"] != 0]
+    # Multi-Criteria APSP Queries from Origin (#0) to Highest-Leverage Stationary Reachable Hub!
+    reach_non0 = [h for h in hubs if h["reachable_from_origin"] and h["id"] != 0 and not h.get("is_moving", False)]
+    if not reach_non0:
+        reach_non0 = [h for h in hubs if h["reachable_from_origin"] and h["id"] != 0]
     named_strips: list[tuple[str, np.ndarray]] = []
     if reach_non0:
         goal_hub = max(reach_non0, key=lambda h: h["active_leverage"])
@@ -1662,7 +2862,16 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
             dist_m, nxt_m, be_m = query_apsp_custom_weight(len(hubs), edges, mode=w_mode)
             path_e = extract_path(nxt_m, be_m, 0, int(goal_hub["id"]))
             if path_e:
-                ex = execute_path_noisy_continuous(args.robot, hubs, path_e, metric, motor_noise=args.motor_noise, sensor_noise=args.sensor_noise)
+                ex = execute_path_noisy_continuous(
+                    args.robot,
+                    hubs,
+                    path_e,
+                    metric,
+                    motor_noise=args.motor_noise,
+                    sensor_noise=args.sensor_noise,
+                    nxt_mat=nxt_m,
+                    best_edge_map=be_m,
+                )
                 tot_dt = sum(e["dt"] for e in path_e) * 0.04
                 mean_eff = float(np.mean([e["effort"] for e in path_e]))
                 cum_p = float(np.prod([e["p_skill"] for e in path_e]))
@@ -1716,6 +2925,43 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
             print(" ", lbl_t)
             named_strips.append((lbl_t, ex_t["qpos_trace"]))
 
+    # Post-Hoc Static Graph Query: Natural Closed Directed Cycles (`u -> ... -> v -> ... -> u`)
+    natural_cycles = extract_natural_cycles(hubs, edges, metric, top_k=3)
+    if natural_cycles:
+        print("\n=== NATURAL CYCLES EMERGING IN STATIC BALL GRAPH (Executed Continuously Over 2 Laps, 0 Teleports) ===")
+        dist_c, nxt_c, be_c = query_apsp_custom_weight(len(hubs), edges, mode="time")
+        for ci_idx, cyc in enumerate(natural_cycles, start=1):
+            s_node = int(cyc["start_node"])
+            if cyc["origin_reachable"] and s_node != 0:
+                pre_c = extract_path(nxt_c, be_c, 0, s_node)
+                two_laps = pre_c + cyc["edges"] + cyc["edges"]
+                start_c = 0
+                ctag = "ORIGIN->2-LAP CYCLE"
+            else:
+                two_laps = cyc["edges"] + cyc["edges"]
+                start_c = s_node
+                ctag = f"BALL #{s_node} 2-LAP CYCLE"
+            ex_c = execute_path_noisy_continuous(
+                args.robot,
+                hubs,
+                two_laps,
+                metric,
+                start_hub_id=start_c,
+                motor_noise=args.motor_noise,
+                sensor_noise=args.sensor_noise,
+                hold_steps=16,
+            )
+            chain_str = "->".join(
+                f"{nid}{'m' if hubs[nid].get('is_moving', False) else ''}" for nid in cyc["nodes"]
+            )
+            lbl_c = (
+                f"CYCLE #{ci_idx} [{ctag}] ({chain_str}, T={0.04*cyc['period_steps']:.2f}s, p_lap={100*cyc['lap_prob']:.0f}%): "
+                f"Noisy 2-Lap={ex_c['hops_hit']}/{ex_c['total_hops']} hops, xy={ex_c['xy_disp']:.2f}m, peakZ={ex_c['peak_z']:.2f}m"
+            )
+            print(" ", lbl_c)
+            if ci_idx == 1:
+                named_strips.append((lbl_c, ex_c["qpos_trace"]))
+
     render_Labeled_filmstrip_rows(args.robot, named_strips, out_dir / "paths_and_tricks.png")
 
     ckpt = {
@@ -1728,6 +2974,8 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
         "hubs": hubs,
         "edges": edges,
         "hierarchy": hier,
+        "percolation_history": percolation_history,
+        "natural_cycles": natural_cycles,
     }
     torch.save(ckpt, out_dir / "contraction_atlas.pt")
     print(f"\nSaved Scale-Free Contraction Atlas & visuals to {out_dir}/ ({time.perf_counter() - t_start:.1f}s)")
@@ -1737,9 +2985,10 @@ def run_ams_atlas(args: argparse.Namespace) -> dict[str, Any]:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Scale-Free Contraction-Hierarchy & Adaptive Multilevel Splitting Atlas")
     p.add_argument("--robot", choices=["humanoid_open", "humanoid", "snake", "rover"], default="humanoid_open")
-    p.add_argument("--mode", choices=["ams", "global_hybrid"], default="ams")
+    p.add_argument("--mode", choices=["ams", "global_hybrid", "kinodynamic_prm"], default="kinodynamic_prm")
     p.add_argument("--num-envs", type=int, default=1024)
-    p.add_argument("--rounds", type=int, default=10)
+    p.add_argument("--rounds", type=int, default=8)
+    p.add_argument("--knn-pairs", type=int, default=64)
     p.add_argument("--ams-stages", type=int, default=8)
     p.add_argument("--stage-steps", type=int, default=10)
     p.add_argument("--motor-noise", type=float, default=0.03)
