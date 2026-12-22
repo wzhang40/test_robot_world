@@ -9,7 +9,18 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
 
 ```bash
-# 0A. Soft Adaptive Exploration-Exploitation Kinodynamic PRM + Commute k-Medoids Hierarchy (~1.5-5 min on RTX 4070!)
+# 0A. 8-Hour Deep Multi-Robot State-Space Exploration Campaign & Playable Top-10 Hierarchy Visualizer
+.venv/bin/python run_8h_campaign.py --total-hours 7.50 --out-html atlas_8h_campaign/atlas_explorer.html --status-file atlas_8h_campaign/status.json
+.venv/bin/python visualize_hierarchy_and_playable.py --atlas-dirs atlas_8h_snake atlas_8h_rover atlas_8h_humanoid_open atlas_8h_humanoid_toys --out-html atlas_8h_campaign/atlas_explorer.html
+
+#     Play & interact live in 3D MuJoCo with the 8-hour Contraction Atlases (poke/push with Ctrl+Right-drag; auto re-routes!):
+.venv/bin/python watch.py --checkpoint atlas_8h_humanoid_open/contraction_atlas.pt --explore      # Tour Top-10 states & cycles closed-loop
+.venv/bin/python watch.py --checkpoint atlas_8h_humanoid_open/contraction_atlas.pt --concept 3    # Route to & actively hold Top Concept C3 (0.47m)
+.venv/bin/python watch.py --checkpoint atlas_8h_humanoid_toys/contraction_atlas.pt --concept 7    # Route to 4-toy room interactive Concept C7
+.venv/bin/python watch.py --checkpoint atlas_8h_snake/contraction_atlas.pt --explore              # Live closed-loop 958-ball Snake tour
+.venv/bin/python watch.py --playable atlas_8h_humanoid_open/playable_trajectories.npz             # Replay all 18 Top-10 state/transition/cycle/trick clips in 3D
+
+# 0B. Fast (~1.5-5 min) Soft Adaptive Exploration-Exploitation Kinodynamic PRM + Commute k-Medoids Hierarchy
 .venv/bin/python ams_atlas.py --robot snake         --mode kinodynamic_prm --rounds 8  --knn-pairs 64 --save-dir atlas_adapt_snake
 .venv/bin/python ams_atlas.py --robot rover         --mode kinodynamic_prm --rounds 8  --knn-pairs 64 --save-dir atlas_adapt_rover
 .venv/bin/python ams_atlas.py --robot humanoid_open --mode kinodynamic_prm --rounds 18 --knn-pairs 64 --save-dir atlas_adapt_humanoid_open_v3

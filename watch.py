@@ -513,6 +513,8 @@ def main() -> None:
     parser.add_argument("--museum", type=str, default=None, help="Path to movements/ directory to replay archived discoveries")
     parser.add_argument("--clip", type=int, default=None, help="Replay a single clip_id from Movement Museum")
     parser.add_argument("--highlights", type=str, default=None, help="Path to legacy highlights.npz")
+    parser.add_argument("--playable", type=str, default=None, help="Path to playable_trajectories.npz bundle")
+    parser.add_argument("--concept", type=int, default=None, help="Target Top-Level Concept index C0..C9")
     parser.add_argument("--chronological", action="store_true")
     parser.add_argument("--speed", type=float, default=1.0)
     parser.add_argument("--skill", type=int, default=None, help="Trigger a specific discovered skill ID")
@@ -523,6 +525,45 @@ def main() -> None:
     parser.add_argument("--stochastic", action="store_true")
     parser.add_argument("--max-steps", type=int, default=400)
     args = parser.parse_args()
+
+    if args.playable is not None:
+        bundle = np.load(args.playable, allow_pickle=False)
+        meta = json.loads(str(bundle["metadata_json"]))
+        robot = args.robot or str(bundle["robot"])
+        env = BlindRobotEnv(robot=robot, randomize_reset=False)
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+        if args.clip is not None:
+            meta = [m for m in meta if int(m["id"]) == int(args.clip)]
+        print(f"Loaded {len(meta)} playable trajectories for {robot} from {args.playable}")
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 2.0 if robot == "snake" else 2.8
+            viewer.cam.elevation = -24.0
+            viewer.cam.azimuth = 125.0
+            idx = 0
+            while viewer.is_running() and meta:
+                m = meta[idx]
+                q_seq = bundle[m["key"]]
+                print(f"\n=== [{m['category'].upper()}] {m['title']} ===\n    {m['subtitle']} ({len(q_seq)} frames)")
+                for fq in q_seq:
+                    if not viewer.is_running():
+                        break
+                    t0 = time.perf_counter()
+                    env.data.qpos[:] = fq
+                    env.data.qvel[:] = 0.0
+                    mujoco.mj_forward(env.model, env.data)
+                    viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
+                    viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
+                    viewer.cam.lookat[2] = max(0.18, float(env.data.body(env._top_body_name).xpos[2]) * 0.45)
+                    viewer.sync()
+                    rem = dt - (time.perf_counter() - t0)
+                    if rem > 0:
+                        time.sleep(rem)
+                pause_end = time.perf_counter() + 0.65
+                while viewer.is_running() and time.perf_counter() < pause_end:
+                    viewer.sync()
+                    time.sleep(0.05)
+                idx = (idx + 1) % len(meta)
+        return
 
     if args.museum is not None:
         replay_museum(Path(args.museum), speed=args.speed, clip_filter=args.clip)
@@ -535,6 +576,162 @@ def main() -> None:
     ckpt = None
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+
+    if ckpt is not None and ckpt.get("algo") == "scale_free_contraction_atlas":
+        from ams_atlas import (
+            ScaleFreeExafferentMetric,
+            apply_hub_reflex,
+            classify_concept_role,
+            extract_natural_cycles,
+            extract_path,
+            paired_delay_dist,
+            query_apsp_custom_weight,
+        )
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        robot = args.robot or ckpt.get("robot", "humanoid_open")
+        noise = args.sensor_noise if args.sensor_noise is not None else 0.02
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+
+        hubs = ckpt["hubs"]
+        edges = ckpt["edges"]
+        hier = ckpt["hierarchy"]
+        metric = ScaleFreeExafferentMetric(ckpt["exaff_weights"].numel(), hubs[0]["hold_act"].numel(), device)
+        metric.sigma_1 = float(ckpt["sigma_1"])
+        metric.weights.copy_(ckpt["exaff_weights"].to(device))
+        metric.rms.load_state_dict(ckpt["obs_rms"])
+
+        top_states = hier.get("top_important_states", hier["top_concepts"])
+        max_lev = max((float(h["active_leverage"]) for h in hubs), default=1.0)
+        print(
+            f"\nLoaded Kinodynamic PRM Contraction Atlas ({robot}) | balls={len(hubs)} | edges={len(edges)} | "
+            f"recursive_layers={[len(l['nodes']) for l in hier['layers']]}"
+        )
+        for ci, hid in enumerate(top_states):
+            h = hubs[hid]
+            fam_pct = 100.0 * len(hier["clusters"].get(hid, [hid])) / max(1, len(hubs))
+            print(
+                f"  Top-{ci:2d} State (Ball #{hid:4d}, {'REACH' if h['reachable_from_origin'] else 'ISLND'}): "
+                f"{classify_concept_role(h, max_lev):26s} | Lev={h['active_leverage']:5.2f} | "
+                f"Fam={fam_pct:4.1f}% | z={h['observer']['top_z']:.2f}m"
+            )
+
+        _, nxt_m, be_m = query_apsp_custom_weight(len(hubs), edges, mode="risk")
+        cycs = ckpt.get("natural_cycles") or extract_natural_cycles(hubs, edges, metric, top_k=4)
+        reach_targets = [hid for hid in top_states if hid != 0 and hubs[hid]["reachable_from_origin"]]
+        if not reach_targets:
+            reach_targets = [h["id"] for h in hubs if h["id"] != 0 and h["reachable_from_origin"]]
+
+        if args.concept is not None and len(top_states) > 0:
+            target_id = int(top_states[max(0, min(args.concept, len(top_states) - 1))])
+        elif args.skill is not None:
+            target_id = max(0, min(args.skill, len(hubs) - 1))
+        else:
+            target_id = int(reach_targets[0]) if reach_targets else 0
+
+        obs, _ = env.reset()
+        # If user explicitly picked an unbridged island state/concept, spawn directly in its funnel to play with its reflex!
+        if not args.explore and not hubs[target_id]["reachable_from_origin"]:
+            th = hubs[target_id]
+            env.data.qpos[:] = th["qpos"].numpy().astype(np.float64)
+            env.data.qvel[:] = th["qvel"].numpy().astype(np.float64)
+            env._smoothed_action[:] = th["sact"].numpy().copy()
+            mujoco.mj_forward(env.model, env.data)
+            obs = env._get_obs()
+            queue_edges: list[dict] = []
+        else:
+            queue_edges = extract_path(nxt_m, be_m, 0, target_id)
+
+        tour_goals = list(reach_targets)
+        for cyc in cycs:
+            if cyc.get("origin_reachable"):
+                tour_goals.append(-1 - len(tour_goals))
+        tour_ptr = 0
+
+        all_ho = torch.stack([h["o_sym"] for h in hubs], 0).to(device)
+        all_hp = torch.stack([h.get("o_prev2", h["o_sym"]) for h in hubs], 0).to(device)
+        mov_vec = torch.tensor([bool(h.get("is_moving", False)) for h in hubs], dtype=torch.bool, device=device)
+
+        o_cur = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=device))
+        o_prev2 = o_cur.clone()
+        o_prev1 = o_cur.clone()
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+        cur_edge = queue_edges.pop(0) if queue_edges else None
+        edge_t = 0
+        hold_ticks = 0
+
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 1.8 if robot == "snake" else 2.6
+            viewer.cam.elevation = -24.0
+            viewer.cam.azimuth = 125.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                o_cur = metric.encode_obs(torch.as_tensor(obs[None], dtype=torch.float32, device=device))
+                if cur_edge is not None:
+                    dst = hubs[int(cur_edge["dst"])]
+                    aseq = cur_edge["act_seq"]
+                    is_mov = bool(dst.get("is_moving", False))
+                    r_mac = min(float(dst["r_funnel"]) * 1.15, 2.15) if is_mov else max(float(dst["r_funnel"]) * 1.15, 1.85)
+                    if edge_t < len(aseq):
+                        act_np = aseq[edge_t].numpy()
+                    else:
+                        act_np = apply_hub_reflex(dst, o_cur, device).squeeze(0).cpu().numpy()
+                    edge_t += 1
+                    d_dst = float(
+                        paired_delay_dist(
+                            metric,
+                            o_cur,
+                            o_prev2,
+                            dst["o_sym"].to(device).unsqueeze(0),
+                            dst.get("o_prev2", dst["o_sym"]).to(device).unsqueeze(0),
+                            torch.tensor([is_mov], dtype=torch.bool, device=device),
+                        ).item()
+                    )
+                    if (d_dst <= r_mac and edge_t >= (3 if is_mov else len(aseq))) or edge_t >= len(aseq) + 14:
+                        cur_edge = queue_edges.pop(0) if queue_edges else None
+                        edge_t = 0
+                        hold_ticks = 0
+                else:
+                    th = hubs[target_id]
+                    act_np = apply_hub_reflex(th, o_cur, device).squeeze(0).cpu().numpy()
+                    hold_ticks += 1
+                    d_th = float(metric.paired_dist(o_cur, th["o_sym"].to(device).unsqueeze(0)).item())
+                    # Re-route automatically if user pokes/pushes robot out of basin, or advance tour in --explore mode!
+                    if args.explore and hold_ticks >= 45 and reach_targets:
+                        tour_ptr = (tour_ptr + 1) % max(1, len(reach_targets))
+                        target_id = int(reach_targets[tour_ptr])
+                        d_balls = paired_delay_dist(
+                            metric, o_cur.expand(len(hubs), -1), o_prev2.expand(len(hubs), -1), all_ho, all_hp, mov_vec
+                        ).cpu().numpy()
+                        valid_bs = [b for b in range(len(hubs)) if b == target_id or nxt_m[b, target_id] >= 0]
+                        if valid_bs:
+                            cur_b = min(valid_bs, key=lambda b: float(d_balls[b]))
+                            queue_edges = extract_path(nxt_m, be_m, cur_b, target_id)
+                            cur_edge = queue_edges.pop(0) if queue_edges else None
+                            edge_t = 0
+                            hold_ticks = 0
+                    elif d_th > max(float(th["r_funnel"]) * 2.1, 3.2) and th["reachable_from_origin"]:
+                        d_balls = paired_delay_dist(
+                            metric, o_cur.expand(len(hubs), -1), o_prev2.expand(len(hubs), -1), all_ho, all_hp, mov_vec
+                        ).cpu().numpy()
+                        valid_bs = [b for b in range(len(hubs)) if b == target_id or nxt_m[b, target_id] >= 0]
+                        if valid_bs:
+                            cur_b = min(valid_bs, key=lambda b: float(d_balls[b]))
+                            queue_edges = extract_path(nxt_m, be_m, cur_b, target_id)
+                            cur_edge = queue_edges.pop(0) if queue_edges else None
+                            edge_t = 0
+
+                obs, _, _, _, _ = env.step(act_np)
+                o_prev2 = o_prev1
+                o_prev1 = o_cur
+                viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
+                viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
+                viewer.cam.lookat[2] = max(0.18, float(env.data.body(env._top_body_name).xpos[2]) * 0.45)
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
 
     if ckpt is not None and ckpt.get("algo") == "funnel_hnsw_atlas":
         from atlas_builder import AtlasBrain

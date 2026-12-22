@@ -173,3 +173,19 @@ To remove origin-expansion bias and unify fixed points (`v ≈ 0`) with periodic
 ![Uniform vs. Soft Adaptive Exploration-Exploitation PRM Percolation Across 3 Morphologies](figures/kprm_adaptive_vs_uniform.png)
 
 ![Kinodynamic PRM Percolation Curves Across Snake, Rover, and 38D Humanoid](figures/kprm_percolation_curves.png)
+
+---
+
+## 6. 8-Hour Multi-Morphology Deep Exploration & Playable Hierarchy Suite (`run_8h_campaign.py` + `visualize_hierarchy_and_playable.py`)
+
+For multi-hour deep exploration (`V = 600–1,500+` balls, `|E| = 3,300–7,500+` verified edges), [ams_atlas.py](../ams_atlas.py) and [visualize_hierarchy_and_playable.py](../visualize_hierarchy_and_playable.py) add:
+- **Scale-Free Adaptive Mesh Refinement (`AMR`) + `+22%` Summit Reserve + Auto-Widened `k`-NN (`k: 14 -> 56`):** Maintains coarse sink compression on low-leverage floor basins while refining stepping-stone spacing inside high-leverage narrow passages and widening `k`-NN steering horizons (`up to 52 steps = 2.08 s`, `8` knots) on unbridged Recursive-Concept cuts.
+- **6–7 Layer Recursive Commute `k`-Medoids Tree & Universal Top-10 State Importance:** Builds a full parent-child tree across all abstraction layers (`1437 -> 599 -> 250 -> 105 -> 44 -> 19 -> 10`) and ranks the **Top-10 Most Important States** by `Stability * sqrt((1 + InFunnel)*(1 + OutCone)) * (1 + ActiveLeverage) * log(2 + FamilySize)` alongside their verified directed macro-transition matrix.
+- **Three Playable Modalities (`0` Teleports):**
+  1. Interactive 3D MuJoCo live reflex/routing & poking (`watch.py --checkpoint <dir>/contraction_atlas.pt --concept <0..9>` or `--explore`),
+  2. Recorded 3D MuJoCo trajectory bundle playback (`watch.py --playable <dir>/playable_trajectories.npz`),
+  3. Self-contained H.264 `.mp4` videos (`<dir>/videos/*.mp4`) and interactive browser explorer (`atlas_8h_campaign/atlas_explorer.html`).
+
+![8-Hour Campaign Top-10 Most Important States and Directed Transitions Across All Four Morphologies](figures/campaign_8h_top10_all_robots.png)
+
+![8-Hour Campaign Learned 6-to-7-Layer Recursive Hierarchies and Ergodic Phase-Transition Curves](figures/campaign_8h_hierarchies_and_percolation.png)
