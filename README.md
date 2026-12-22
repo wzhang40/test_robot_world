@@ -8,6 +8,8 @@ We decompose this problem into two complementary phases:
 
 ![Kinodynamic PRM Multi-Body Static-Graph Cycles, Closed-Loop Climb, and Error-Ball Spectrum](docs/figures/kprm_multibody_showcase.png)
 
+![Uniform vs. Soft Adaptive Exploration-Exploitation PRM Percolation Across 3 Morphologies](docs/figures/kprm_adaptive_vs_uniform.png)
+
 ![Phase-I Closed-Loop Max-Control Tipping-Point Hubs Across Four Morphologies](docs/figures/phase1_max_control_hubs.png)
 
 ![Phase-II Single-Life Four-Morphology & Multi-World Visual Discoveries](docs/figures/v6_campaign_filmstrip.png)
