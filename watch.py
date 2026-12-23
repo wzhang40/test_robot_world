@@ -638,6 +638,300 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
+    if ckpt is not None and ckpt.get("algo") == "fixed_cube_her_ppo_v8":
+        from fixed_cube_her_ppo import (
+            FixedCubeActorCritic,
+            SOLVE_HOLD_TICKS,
+            SOLVE_TOL_V8,
+            all_geom_centers_world_cpu,
+            anchor_rel_to_world_cpu,
+            build_v8_input_cpu,
+            compute_hybrid_phi_cpu,
+        )
+        from spatial_keypoint_ppo import (
+            Z_TRY_DIM,
+            _add_3d_target_markers,
+            compute_horizontal_heading_cpu,
+            step_basin_hopping_levy_cpu,
+            update_muscle_fatigue_cpu,
+            update_pid_integral_cpu,
+        )
+        from universal_gpu_env import _quat_rotate_inv
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        ckpt_path = Path(args.checkpoint)
+        last_mtime = ckpt_path.stat().st_mtime if ckpt_path.exists() else 0.0
+        last_reload_check = time.perf_counter()
+
+        robot = args.robot or ckpt.get("robot", "humanoid_neck")
+        noise = args.sensor_noise if args.sensor_noise is not None else 0.01
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+        dt_sim = float(env.model.opt.timestep * env.frame_skip)
+
+        ac = FixedCubeActorCritic(
+            in_dim=int(ckpt["in_dim"]),
+            intr_dim=int(ckpt["intr_dim"]),
+            act_dim=int(ckpt["act_dim"]),
+            z_dim=int(ckpt.get("z_dim", Z_TRY_DIM)),
+        ).to(device)
+        ac.load_state_dict(ckpt["ac_state"])
+        ac.eval()
+
+        L = float(ckpt["L_span"])
+        K = int(ckpt["K"])
+        G = int(ckpt["G"])
+        r_bids = list(ckpt["robot_bids_list"])
+        gnames = list(ckpt["geom_names"])
+        target_grid_np = ckpt["target_grid_np"]
+        K_T = len(target_grid_np)
+
+        sb = ckpt.get("scoreboard", {})
+        cmd_solves_np = sb.get("task_cmd_solves", torch.zeros((G, K_T), dtype=torch.int32)).numpy()
+        any_solves_np = sb.get("task_any_solves", torch.zeros((G, K_T), dtype=torch.int32)).numpy()
+        tmap_st = ckpt.get("transition_map", {})
+
+        morph_cpu = {
+            "K": K,
+            "G": G,
+            "L_span": L,
+            "robot_bids_list": r_bids,
+            "link_names": list(ckpt["link_names"]),
+            "geom_names": gnames,
+            "geom_link_idx_np": ckpt["geom_link_idx_np"],
+            "geom_pos_np": ckpt["geom_pos_np"],
+            "z_floor": float(ckpt["z_floor"]),
+            "arena_bound": float(ckpt["arena_bound"]),
+            "top_geom_idx": int(ckpt["top_geom_idx"]),
+            "ext_geom_idx": int(ckpt["ext_geom_idx"]),
+        }
+
+        def _unpack_map(tms: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[tuple[int, int], dict[str, Any]], list[int], dict[str, Any]]:
+            vn = int(tms.get("num_nodes", 0))
+            if vn <= 0 or "node_psi" not in tms:
+                return np.zeros((0, 3 * K + 10), dtype=np.float32), np.zeros((0, 0)), np.zeros((0, 0), dtype=np.int32), {}, [], {}
+            n_psi = tms["node_psi"].numpy() if hasattr(tms["node_psi"], "numpy") else np.asarray(tms["node_psi"])
+            ad = np.asarray(tms.get("apsp_dist", np.full((vn, vn), np.inf)))
+            an = np.asarray(tms.get("apsp_next", np.full((vn, vn), -1, dtype=np.int32)))
+            eh: dict[tuple[int, int], dict[str, Any]] = {}
+            for it in tms.get("edge_handles", []):
+                eh[(int(it["u"]), int(it["v"]))] = {
+                    "geom_idx": int(it["geom_idx"]),
+                    "rel_target": np.asarray(it["rel_target"], dtype=np.float32),
+                    "dur_ticks": int(it["dur_ticks"]),
+                    "from_solved": bool(it.get("from_solved", False)),
+                }
+            hs = dict(tms.get("hierarchy_summary", {}))
+            tc = [int(x) for x in hs.get("top_concepts", [])]
+            return n_psi, ad, an, eh, tc, hs
+
+        node_psi_np, apsp_dist_np, apsp_next_np, edge_handles, top_concepts, map_sum = _unpack_map(tmap_st)
+
+        obs, _ = env.reset()
+        act_dim = len(env._act_names)
+        root_bid = int(env.model.body(env._root_name).id)
+        top_bid = int(env.model.body(env._top_body_name).id)
+        cp_cur, lp_cur = env.compute_normal_pain()
+        fatigue_np = np.zeros(act_dim, dtype=np.float32)
+        cur_gpts = all_geom_centers_world_cpu(env.data, r_bids, morph_cpu["geom_link_idx_np"], morph_cpu["geom_pos_np"])
+        prev_gpts = cur_gpts.copy()
+        rng = np.random.default_rng(42)
+        tour_idx = 0
+        concept_ptr = 0
+        goal_node = 0
+        cloud_sub_idx = np.linspace(0, K_T - 1, min(44, K_T)).astype(int)
+
+        def _live_psi_cpu() -> np.ndarray:
+            rp = torch.as_tensor(env.data.xpos[root_bid].copy(), dtype=torch.float32).unsqueeze(0)
+            rq = torch.as_tensor(env.data.xquat[root_bid].copy(), dtype=torch.float32).unsqueeze(0)
+            bx = torch.as_tensor(env.data.xpos[r_bids].copy(), dtype=torch.float32).unsqueeze(0)
+            grav_ego = _quat_rotate_inv(rq, torch.tensor([[0.0, 0.0, -1.0]], dtype=torch.float32))
+            link_z = (bx[:, :, 2] - morph_cpu["z_floor"]) / L
+            rel_w = bx - rp.unsqueeze(1)
+            rel_ego = _quat_rotate_inv(rq.expand(K, 4), rel_w.squeeze(0)).unsqueeze(0)
+            link_xy = torch.clamp(rel_ego[:, :, :2].reshape(1, 2 * K) / L, -1.5, 1.5)
+            if env._root_freejoint_name is not None:
+                fa = int(env.model.joint(env._root_freejoint_name).dofadr[0])
+                vw = torch.as_tensor(env.data.qvel[fa : fa + 3].copy(), dtype=torch.float32).unsqueeze(0)
+                we = torch.as_tensor(env.data.qvel[fa + 3 : fa + 6].copy(), dtype=torch.float32).unsqueeze(0)
+                v_ego = torch.clamp(_quat_rotate_inv(rq, vw) / (1.5 * L), -2.0, 2.0)
+                w_ego = torch.clamp(we / 6.0, -2.0, 2.0)
+            else:
+                v_ego = torch.zeros((1, 3), dtype=torch.float32)
+                w_ego = torch.zeros((1, 3), dtype=torch.float32)
+            touch_sum = sum(max(0.0, float(env.data.sensor(s).data[0])) for s in env._sensor_groups["touch"])
+            air = torch.tensor([[0.40 if touch_sum <= 1e-3 else 0.0]], dtype=torch.float32)
+            return torch.cat([1.35 * grav_ego, 1.60 * link_z, 0.75 * link_xy, 0.45 * v_ego, 0.30 * w_ego, air], dim=-1).squeeze(0).numpy()
+
+        def _next_v8_command() -> tuple[int, np.ndarray, np.ndarray, float, float, int, str]:
+            nonlocal tour_idx, concept_ptr, goal_node
+            anch_xy = env.data.xpos[root_bid, :2].copy()
+            c0, s0 = compute_horizontal_heading_cpu(env.data.xquat[root_bid])
+
+            # Route on the learned State Transition Map via closed-loop Dijkstra when available!
+            use_map = (len(node_psi_np) >= 3 and len(edge_handles) >= 2) and (
+                args.concept is not None or (args.explore and (tour_idx % 3 != 2))
+            )
+            tour_idx += 1
+            if use_map:
+                psi_c = _live_psi_cpu()
+                u_cur = int(np.argmin(np.linalg.norm(node_psi_np - psi_c[None, :], axis=-1)))
+                if args.concept is not None and top_concepts:
+                    goal_node = int(top_concepts[int(args.concept) % len(top_concepts)])
+                elif u_cur == goal_node or goal_node >= len(node_psi_np) or not np.isfinite(apsp_dist_np[u_cur, goal_node]):
+                    if top_concepts:
+                        goal_node = int(top_concepts[concept_ptr % len(top_concepts)])
+                        concept_ptr += 1
+                    else:
+                        goal_node = int(rng.integers(0, len(node_psi_np)))
+                v_hop = int(apsp_next_np[u_cur, goal_node]) if u_cur != goal_node else -1
+                if (u_cur, v_hop) in edge_handles:
+                    h = edge_handles[(u_cur, v_hop)]
+                    gi = int(h["geom_idx"])
+                    pw = anchor_rel_to_world_cpu(anch_xy, c0, s0, h["rel_target"], morph_cpu["arena_bound"])
+                    kind = "SOLVED-HANDLE" if h["from_solved"] else "EXTERIOR-PUPPET"
+                    lbl = f"MAP u={u_cur}->v={v_hop} (Goal={goal_node}, {kind})"
+                    return gi, pw, anch_xy, c0, s0, max(32, int(h["dur_ticks"]) * 2), lbl
+
+            if args.explore:
+                gi = int(rng.integers(0, G))
+                ki = int(rng.integers(0, K_T))
+                lbl = f"HALF-CUBE #{ki:04d}"
+            else:
+                gi = int((morph_cpu["top_geom_idx"] + tour_idx) % G)
+                row_c, row_a = cmd_solves_np[gi], any_solves_np[gi]
+                if np.any(row_c > 0):
+                    cands = np.where(row_c > 0)[0]
+                    ki = int(cands[int(np.argmax(target_grid_np[cands, 2]))])
+                elif np.any(row_a > 0):
+                    cands = np.where(row_a > 0)[0]
+                    ki = int(cands[int(np.argmax(target_grid_np[cands, 2]))])
+                else:
+                    ki = int(rng.integers(0, K_T))
+                lbl = f"BEST-SOLVED #{ki:04d}"
+            pw = anchor_rel_to_world_cpu(anch_xy, c0, s0, target_grid_np[ki], morph_cpu["arena_bound"])
+            return gi, pw, anch_xy, c0, s0, 180, lbl
+
+        g_cur, p_cur, anch_xy, anch_c, anch_s, hop_dur, mode_lbl = _next_v8_command()
+        d0 = float(np.linalg.norm(p_cur - cur_gpts[g_cur]))
+        max_phi = compute_hybrid_phi_cpu(d0, L)
+        pid_int = np.zeros(3, dtype=np.float32)
+        stall, z_try, z_rem, quench_rem, T_cur = 0, np.zeros(Z_TRY_DIM, dtype=np.float32), 0, 0, 0.0
+        g_t, fine_dwell = 0, 0
+        dt = dt_sim / max(0.1, args.speed)
+
+        cmd_n = int((cmd_solves_np > 0).sum())
+        any_n = int((any_solves_np > 0).sum())
+        tot_t = G * K_T
+        print(
+            f"\nLoaded v8 Zero-Timeout Persistent Bank ({G}x{K_T:,} = {tot_t:,} Worlds) + Transition Map ({robot}) | steps={ckpt.get('steps', 0):,}\n"
+            f"  Bank Scoreboard : Commanded={cmd_n:,}/{tot_t:,} ({100*cmd_n/tot_t:.1f}%) | Discovered (Cmd+HER)={any_n:,}/{tot_t:,} ({100*any_n/tot_t:.1f}%)\n"
+            f"  Transition Map  : |V|={map_sum.get('num_nodes', len(node_psi_np))} nodes | |E|={map_sum.get('num_edges', len(edge_handles))} edges "
+            f"(unsolvable-driven={map_sum.get('unsolvable_assisted_edges', 0)}) | SCC={map_sum.get('scc_pct', 100):.0f}%\n"
+            f"  Live Auto-Reload: ON (hot-reloads Policy, {tot_t:,}-World Scoreboard, & State Transition Map live!)\n"
+            f"  Interactive     : Push/flip the robot anytime with Ctrl+Right-drag; Dijkstra re-localizes & re-routes!"
+        )
+        print(f"  [{mode_lbl}] body={gnames[g_cur]:10s} -> ({p_cur[0]:+.2f}, {p_cur[1]:+.2f}, z*={p_cur[2]:.2f}m)")
+
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 1.95 if robot == "snake" else 2.75
+            viewer.cam.elevation = -21.0
+            viewer.cam.azimuth = 126.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                if (t0 - last_reload_check) >= 1.0 and ckpt_path.exists():
+                    last_reload_check = t0
+                    try:
+                        cur_mtime = ckpt_path.stat().st_mtime
+                        if cur_mtime > last_mtime:
+                            new_ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                            ac.load_state_dict(new_ckpt["ac_state"])
+                            ac.eval()
+                            nsb = new_ckpt.get("scoreboard", {})
+                            if "task_cmd_solves" in nsb:
+                                cmd_solves_np = nsb["task_cmd_solves"].numpy()
+                                any_solves_np = nsb["task_any_solves"].numpy()
+                            if "transition_map" in new_ckpt:
+                                node_psi_np, apsp_dist_np, apsp_next_np, edge_handles, top_concepts, map_sum = _unpack_map(
+                                    new_ckpt["transition_map"]
+                                )
+                            last_mtime = cur_mtime
+                            cn = int((cmd_solves_np > 0).sum())
+                            an = int((any_solves_np > 0).sum())
+                            print(
+                                f"  [LIVE HOT-RELOAD] steps={new_ckpt.get('steps', 0):,} | "
+                                f"Cmd={cn:,}/{tot_t:,} ({100*cn/tot_t:.1f}%) +HER={an:,} ({100*an/tot_t:.1f}%) | "
+                                f"Map={map_sum.get('num_nodes', len(node_psi_np))}V/{map_sum.get('num_edges', len(edge_handles))}E "
+                                f"(SCC={map_sum.get('scc_pct', 100):.0f}%) | cmdZ*={nsb.get('max_cmd_z', 0.0):.2f}m"
+                            )
+                    except Exception:
+                        pass
+
+                feat, d_pos, d_phase, dp_ego_np, _ = build_v8_input_cpu(
+                    env, morph_cpu, obs, fatigue_np, cp_cur, lp_cur, prev_gpts, cur_gpts,
+                    g_cur, p_cur, pid_int, max_phi, T_cur, z_try, device,
+                )
+                prev_gpts = cur_gpts.copy()
+                act = ac.act_deterministic(feat).squeeze(0).cpu().numpy()
+                obs, _, _, _, _ = env.step(act)
+                cur_gpts = all_geom_centers_world_cpu(env.data, r_bids, morph_cpu["geom_link_idx_np"], morph_cpu["geom_pos_np"])
+                cp_cur, lp_cur = env.compute_normal_pain()
+                fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
+                pid_int = update_pid_integral_cpu(pid_int, dp_ego_np)
+
+                phi_now = compute_hybrid_phi_cpu(d_phase, L)
+                if phi_now > max_phi + 0.015 or d_phase <= 0.045 * L:
+                    stall, quench_rem = 0, 0
+                else:
+                    stall += 1
+                max_phi = max(max_phi, phi_now)
+                z_try, z_rem, quench_rem, T_cur = step_basin_hopping_levy_cpu(stall, d_phase, L, z_try, z_rem, quench_rem, rng)
+
+                g_t += 1
+                comf_ok = (cp_cur + lp_cur) <= 0.68
+                fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_V8 * L and comf_ok) else 0
+                solved_now = fine_dwell >= SOLVE_HOLD_TICKS
+
+                if solved_now or g_t >= hop_dur:
+                    tag = "SOLVED!" if solved_now else "HOP-DONE"
+                    g_cur, p_cur, anch_xy, anch_c, anch_s, hop_dur, mode_lbl = _next_v8_command()
+                    d0 = float(np.linalg.norm(p_cur - cur_gpts[g_cur]))
+                    max_phi = compute_hybrid_phi_cpu(d0, L)
+                    pid_int[:] = 0.0
+                    stall, z_try[:], z_rem, quench_rem, T_cur, g_t, fine_dwell = 0, 0.0, 0, 0, 0.0, 0, 0
+                    print(
+                        f"  [{tag:8s} -> {mode_lbl}] body={gnames[g_cur]:10s} -> "
+                        f"({p_cur[0]:+.2f}, {p_cur[1]:+.2f}, z*={p_cur[2]:.2f}m) | pain=({cp_cur:.2f},{lp_cur:.2f})"
+                    )
+
+                viewer.user_scn.ngeom = 0
+                _add_3d_target_markers(viewer.user_scn, cur_gpts[g_cur], p_cur, boredom_temp=T_cur)
+                for ci in cloud_sub_idx:
+                    if viewer.user_scn.ngeom + 1 >= viewer.user_scn.maxgeom:
+                        break
+                    cw = anchor_rel_to_world_cpu(anch_xy, anch_c, anch_s, target_grid_np[ci], morph_cpu["arena_bound"])
+                    is_cmd = cmd_solves_np[g_cur, ci] > 0
+                    is_any = any_solves_np[g_cur, ci] > 0
+                    rgba_c = np.array(
+                        [0.15, 0.95, 0.50, 0.42] if is_cmd else ([0.25, 0.78, 0.98, 0.30] if is_any else [0.55, 0.65, 0.80, 0.13]),
+                        dtype=np.float32,
+                    )
+                    rad_c = 0.023 if (is_cmd or is_any) else 0.013
+                    g_dot = viewer.user_scn.geoms[viewer.user_scn.ngeom]
+                    mujoco.mjv_initGeom(
+                        g_dot, mujoco.mjtGeom.mjGEOM_SPHERE, np.array([rad_c, 0.0, 0.0], dtype=np.float64),
+                        cw, np.eye(3, dtype=np.float64).ravel(), rgba_c,
+                    )
+                    viewer.user_scn.ngeom += 1
+
+                viewer.cam.lookat[0] = float(env.data.xpos[root_bid, 0])
+                viewer.cam.lookat[1] = float(env.data.xpos[root_bid, 1])
+                viewer.cam.lookat[2] = max(0.20, float(env.data.xpos[top_bid, 2]) * 0.48)
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
+
     if ckpt is not None and ckpt.get("algo") in ("spatial_keypoint_ppo_v4", "spatial_keypoint_ppo_v5", "spatial_keypoint_ppo_v6"):
         algo_ver = ckpt.get("algo")
         is_v6 = algo_ver == "spatial_keypoint_ppo_v6"

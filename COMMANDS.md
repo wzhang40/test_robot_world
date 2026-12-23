@@ -9,6 +9,19 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
 
 ```bash
+# 00000. Hardware-Matched Zero-Timeout Bank (`15 x 2,048` = 30,720 Persistent Worlds) + HER/GCSL + Transition Map (`v8`: Shuffled Round-Robin Hardware Cycle, 4-Part Pooled PPO, Zero Timeout, Unsolvable Puppet-String Edge Reuse, Live Dijkstra Map Tour!)
+.venv/bin/python fixed_cube_her_ppo.py --robot humanoid_neck --total-steps 240000000 --num-envs 2048 --save-dir checkpoints_fixed_cube_neck_v8
+#        Watch almost-live (closed-loop Dijkstra Transition-Map tour + 3D Solved/Unsolved Half-Cube Cloud + Auto-Hot-Reload!):
+.venv/bin/python watch.py --checkpoint checkpoints_fixed_cube_neck_v8/latest.pt --explore
+#        Route closed-loop to a specific Top-Level Transition-Map Concept C0..C9 (or tour best-solved targets per body part):
+.venv/bin/python watch.py --checkpoint checkpoints_fixed_cube_neck_v8/latest.pt --concept 0
+.venv/bin/python watch.py --checkpoint checkpoints_fixed_cube_neck_v8/latest.pt
+#        Replay automatically archived 3D simulator highlights (zero-discontinuity 60-camera bank, auto-reloads live!):
+.venv/bin/python watch.py --playable checkpoints_fixed_cube_neck_v8/highlights.npz
+.venv/bin/python watch.py --playable checkpoints_fixed_cube_neck_v8/highlights.npz --chronological
+#        Resume seamlessly from live checkpoint (preserves all 30,720 persistent worlds, Transition Map, & highlights.npz):
+.venv/bin/python fixed_cube_her_ppo.py --robot humanoid_neck --total-steps 320000000 --num-envs 2048 --resume checkpoints_fixed_cube_neck_v8/latest.pt --save-dir checkpoints_fixed_cube_neck_v8
+
 # 0000. Closed-Loop Reactive "Dragonfly Judge" + Affordance-Posture Graph GPU-PPO (`v6`: 1D Log-Space Judge Bisection over Perches & 2nd-Order Curved Darts, Option B 85% Continuous + 12% Skew-Fit/Gap-Bridge + 3% Floor-Cleared SO(3) Cat-Drop, 4 Non-Adaptive Rulers, Live 3D Highlights!)
 .venv/bin/python spatial_keypoint_ppo.py --robot humanoid_neck --total-steps 240000000 --num-envs 2048 --save-dir checkpoints_spatial_ppo_neck_v6
 #       Watch almost-live (auto-reloads Robot, Dragonfly Judge, & Affordance Graph whenever `latest.pt` updates!):
