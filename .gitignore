@@ -13,6 +13,10 @@ atlas_*/
 *.mcap
 /tmp/
 
+# Explicitly version-control compact frozen milestone bundles (<3 MB)
+!milestones/
+!milestones/**
+
 # Editor / OS / R artifacts
 .Rhistory
 .DS_Store
