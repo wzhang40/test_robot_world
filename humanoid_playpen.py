@@ -31,15 +31,25 @@ HUMANOID_JOINTS: list[tuple[str, tuple[float, float], float, float]] = [
     ("r_ankle", (-0.75, 0.75), 25.0, 25.0),
 ]
 
+WEAK_NECK_JOINTS: list[tuple[str, tuple[float, float], float, float]] = [
+    # 2-DOF weak biological neck (3.2 Nm max torque: easily holds 1.4kg head [0.96 Nm gravity], buckles under body load!)
+    ("neck_pitch", (-0.65, 0.55), 3.2, 3.2),
+    ("neck_roll", (-0.50, 0.50), 3.2, 3.2),
+]
+
 
 def build_humanoid_playpen_spec(
     include_toys: bool = True,
     include_walls: bool = True,
     start_supine: bool = False,
+    weak_neck: bool = False,
 ) -> mujoco.MjSpec:
-    """Build a ~1.15m tall 16-DOF humanoid (either in toy playpen or infinite open floor)."""
+    """Build a ~1.15m tall 16-DOF (or 18-DOF with `weak_neck=True`) humanoid."""
     spec = mujoco.MjSpec()
-    spec.modelname = "humanoid_open" if (not include_toys and not include_walls) else "humanoid_playpen"
+    if weak_neck:
+        spec.modelname = "humanoid_neck"
+    else:
+        spec.modelname = "humanoid_open" if (not include_toys and not include_walls) else "humanoid_playpen"
 
     # Compiler & physics baseline (SI units, radians, implicitfast + elliptic cone)
     spec.compiler.degree = False
@@ -206,12 +216,51 @@ def build_humanoid_playpen_spec(
         rgba=[0.2, 0.8, 1.0, 0.0],
     )
 
-    # Head with visor (fragile — impacts trigger strong pain!)
-    head = torso.add_body(name="head", pos=[0.0, 0.0, 0.355])
+    # Head with visor (either welded for legacy 16-DOF or on a 2-DOF weak neck for 18-DOF `humanoid_neck`)
+    if weak_neck:
+        head = torso.add_body(name="head", pos=[0.0, 0.0, 0.285])
+        head.add_joint(
+            name="neck_pitch",
+            type=mujoco.mjtJoint.mjJNT_HINGE,
+            axis=[0.0, 1.0, 0.0],
+            limited=True,
+            range=[-0.65, 0.55],
+            solref_limit=[0.025, 1.0],
+            damping=[0.12, 0.0, 0.0],
+            armature=0.004,
+        )
+        head.add_joint(
+            name="neck_roll",
+            type=mujoco.mjtJoint.mjJNT_HINGE,
+            axis=[1.0, 0.0, 0.0],
+            limited=True,
+            range=[-0.50, 0.50],
+            solref_limit=[0.025, 1.0],
+            damping=[0.12, 0.0, 0.0],
+            armature=0.004,
+        )
+        # Visual neck collar
+        head.add_geom(
+            name="neck_collar",
+            type=mujoco.mjtGeom.mjGEOM_CYLINDER,
+            pos=[0.0, 0.0, 0.012],
+            size=[0.032, 0.020],
+            contype=0,
+            conaffinity=0,
+            group=1,
+            mass=0.0,
+            rgba=[0.24, 0.28, 0.36, 1.0],
+        )
+        h_z_off = 0.070
+    else:
+        head = torso.add_body(name="head", pos=[0.0, 0.0, 0.355])
+        h_z_off = 0.0
+
     head.add_geom(
         limb_cls,
         name="head_geom",
         type=mujoco.mjtGeom.mjGEOM_SPHERE,
+        pos=[0.0, 0.0, h_z_off],
         size=[0.082],
         mass=1.4,
         rgba=[0.94, 0.76, 0.45, 1.0],
@@ -220,7 +269,7 @@ def build_humanoid_playpen_spec(
     head.add_geom(
         name="head_visor",
         type=mujoco.mjtGeom.mjGEOM_BOX,
-        pos=[0.068, 0.0, 0.012],
+        pos=[0.068, 0.0, h_z_off + 0.012],
         size=[0.020, 0.052, 0.022],
         contype=0,
         conaffinity=0,
@@ -231,7 +280,7 @@ def build_humanoid_playpen_spec(
     head.add_site(
         name="head_touch_site",
         type=mujoco.mjtGeom.mjGEOM_SPHERE,
-        pos=[0.0, 0.0, 0.0],
+        pos=[0.0, 0.0, h_z_off],
         size=[0.092],
         rgba=[1.0, 0.2, 0.2, 0.0],
     )
@@ -449,7 +498,8 @@ def build_humanoid_playpen_spec(
     # ------------------------------------------------------------------
     # 3. POSITION SERVO ACTUATORS (smooth, natural limb control)
     # ------------------------------------------------------------------
-    for jname, (lo, hi), kp, max_tau in HUMANOID_JOINTS:
+    all_joints = HUMANOID_JOINTS + (WEAK_NECK_JOINTS if weak_neck else [])
+    for jname, (lo, hi), kp, max_tau in all_joints:
         act = spec.add_actuator(
             name=f"{jname}_act",
             target=jname,

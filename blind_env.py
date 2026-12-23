@@ -206,6 +206,11 @@ class BlindRobotEnv(gym.Env):
                 include_toys=False, include_walls=False, start_supine=True
             )
             root_name = "pelvis"
+        elif robot == "humanoid_neck":
+            spec = build_humanoid_playpen_spec(
+                include_toys=False, include_walls=False, start_supine=True, weak_neck=True
+            )
+            root_name = "pelvis"
         elif robot == "humanoid":
             spec = build_humanoid_playpen_spec(
                 include_toys=True, include_walls=True, start_supine=True
@@ -294,10 +299,10 @@ class BlindRobotEnv(gym.Env):
             1.0,
         )
 
-        # Settle initial resting pose cleanly onto floor
+        # Settle initial resting pose cleanly onto floor (150 substeps = 0.60s so bounce transients decay!)
         for i, aname in enumerate(self._act_names):
             self.data.actuator(aname).ctrl = 0.0
-        for _ in range(15):
+        for _ in range(150):
             mujoco.mj_step(self.model, self.data)
         self.data.qvel[:] = 0.0
         mujoco.mj_forward(self.model, self.data)
@@ -317,6 +322,44 @@ class BlindRobotEnv(gym.Env):
         # Total robot weight in Newtons (morphology-agnostic scale for destructive impact thresholds!)
         total_mass = float(np.sum(self.model.body_mass[1:]))
         self._body_weight_n = max(10.0, total_mass * 9.81)
+
+        # Universal Newtonian structural load capacity `F_cap = 2.0 * tau_joint / r_lever` per touch sensor (0 body-name hacks!)
+        touch_f_cap: list[float] = []
+        touch_bids: list[int] = []
+        root_bid_m = int(self.model.body(root_name).id)
+        max_tau_all = float(np.max(self._max_forces)) if len(self._max_forces) > 0 else 30.0
+        for sname in self._sensor_groups["touch"]:
+            sid = int(self.model.sensor(sname).id)
+            site_id = int(self.model.sensor_objid[sid])
+            bid = int(self.model.site_bodyid[site_id])
+            touch_bids.append(bid)
+            cur_b = bid
+            b_taus: list[float] = []
+            while cur_b > 0 and not b_taus:
+                b_taus = [
+                    float(self._max_forces[k])
+                    for k, jn in enumerate(self._joint_names)
+                    if int(self.model.joint(jn).bodyid[0]) == cur_b
+                ]
+                if not b_taus:
+                    if cur_b == root_bid_m:
+                        b_taus = [max_tau_all]
+                        break
+                    cur_b = int(self.model.body_parentid[cur_b])
+            tau_sup = max(b_taus) if b_taus else max_tau_all
+            r_lev = 0.06
+            for gid in range(self.model.ngeom):
+                if int(self.model.geom_bodyid[gid]) == bid and (
+                    int(self.model.geom_contype[gid]) != 0 or int(self.model.geom_conaffinity[gid]) != 0
+                ):
+                    d_tip = float(np.linalg.norm(self.model.geom_pos[gid])) + float(self.model.geom_rbound[gid])
+                    r_lev = max(r_lev, d_tip)
+            touch_f_cap.append(max(15.0, 2.0 * tau_sup / r_lev))
+        self._touch_f_cap = np.array(touch_f_cap, dtype=np.float64)
+        # Weight each touch sensor by `1 / count(body)` so bodies with multiple overlapping touch sites aren't double-counted
+        self._touch_body_weight = np.array(
+            [1.0 / max(1, touch_bids.count(b)) for b in touch_bids], dtype=np.float64
+        )
 
         # Find freejoint on root body if present (for yaw randomization & observer speed tracking)
         root_spec = spec.body(root_name)
@@ -461,6 +504,51 @@ class BlindRobotEnv(gym.Env):
                 limit_pain += 0.12 * (qd - 3.5)
 
         return float(np.clip(impact_pain + shock_pain + limit_pain, 0.0, 15.0))
+
+    def compute_normal_pain(self) -> tuple[float, float]:
+        """Universal biological nociception `(contact_overload_pain, joint_limit_ligament_pain)` (0 body-name strings!).
+
+        1. `contact_pain`: Excess tactile load above `resting_touch + 2.0 * tau_joint / r_lever` (plus >5G shock).
+        2. `ligament_pain`: Static AND dynamic passive joint-stop overload torque `tau_stop / tau_max > 1.10`
+           plus over-limit deflection `rad`, preventing policies from resting body weight on hard MuJoCo stops!
+        """
+        raw_touch = np.array(
+            [max(0.0, float(self.data.sensor(s).data[0])) for s in self._sensor_groups["touch"]],
+            dtype=np.float64,
+        )
+        safe_f = np.maximum(1.15 * self._resting_touch, self._touch_f_cap)
+        contact_p = float(np.sum(self._touch_body_weight * np.maximum(0.0, raw_touch - safe_f) / self._touch_f_cap))
+        for sname in self._sensor_groups["acc"]:
+            acc_mag = float(np.linalg.norm(self.data.sensor(sname).data))
+            if acc_mag > 50.0:
+                contact_p += 0.05 * (acc_mag - 50.0)
+
+        lig_p = 0.0
+        for i, jname in enumerate(self._joint_names):
+            if not self._jnt_limited[i]:
+                continue
+            j_obj = self.model.joint(jname)
+            q = float(self.data.qpos[int(j_obj.qposadr[0])])
+            dof_i = int(j_obj.dofadr[0])
+            qd = abs(float(self.data.qvel[dof_i]))
+            qfrc_c = float(self.data.qfrc_constraint[dof_i])
+            lo, hi = self._jnt_low[i], self._jnt_high[i]
+            tau_m = max(self._max_forces[i], 1e-3)
+
+            tau_stop = 0.0
+            if q <= lo + 0.025:
+                tau_stop = max(0.0, qfrc_c)
+            elif q >= hi - 0.025:
+                tau_stop = max(0.0, -qfrc_c)
+            over_rad = max(0.0, (lo - q) - 0.005) + max(0.0, (q - hi) - 0.005)
+            near_l = (q <= lo + 0.03) or (q >= hi - 0.03)
+            lig_p += (
+                1.8 * max(0.0, (tau_stop / tau_m) - 1.10)
+                + 25.0 * over_rad
+                + (0.15 * max(0.0, qd - 3.0) if near_l else 0.0)
+            )
+
+        return float(np.clip(contact_p, 0.0, 25.0)), float(np.clip(lig_p, 0.0, 25.0))
 
     def reset(
         self,

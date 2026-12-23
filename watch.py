@@ -509,7 +509,7 @@ def run_live_immortal(args: argparse.Namespace, ckpt: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Watch the robot live, trigger skills, or replay movements.")
-    parser.add_argument("--robot", choices=["humanoid_open", "humanoid", "rover", "snake"], default=None)
+    parser.add_argument("--robot", choices=["humanoid_neck", "humanoid_open", "humanoid", "rover", "snake"], default=None)
     parser.add_argument("--checkpoint", type=str, default="checkpoints_open_ended_v2/latest.pt")
     parser.add_argument("--museum", type=str, default=None, help="Path to movements/ directory to replay archived discoveries")
     parser.add_argument("--clip", type=int, default=None, help="Replay a single clip_id from Movement Museum")
@@ -533,43 +533,95 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    if args.playable is not None:
-        bundle = np.load(args.playable, allow_pickle=False)
-        meta = json.loads(str(bundle["metadata_json"]))
+    # Allow either `--playable <bundle.npz>` or `--highlights <highlights.npz>` for 3D simulator trajectory bundles!
+    playable_npz_arg = args.playable
+    if playable_npz_arg is None and args.highlights is not None and Path(args.highlights).exists():
+        try:
+            _probe = np.load(args.highlights, allow_pickle=False)
+            if "metadata_json" in _probe:
+                playable_npz_arg = args.highlights
+        except Exception:
+            pass
+
+    if playable_npz_arg is not None:
+        from spatial_keypoint_ppo import _add_3d_target_markers
+
+        npz_path = Path(playable_npz_arg)
+        last_mtime = npz_path.stat().st_mtime if npz_path.exists() else 0.0
+        bundle = np.load(npz_path, allow_pickle=False)
+        meta_all = json.loads(str(bundle["metadata_json"]))
         robot = args.robot or str(bundle["robot"])
         env = BlindRobotEnv(robot=robot, randomize_reset=False)
         dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
-        if args.clip is not None:
-            meta = [m for m in meta if int(m["id"]) == int(args.clip)]
-        print(f"Loaded {len(meta)} playable trajectories for {robot} from {args.playable}")
+
+        def _filter_and_sort(m_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            out = list(m_list)
+            if args.clip is not None:
+                out = [m for m in out if int(m["id"]) == int(args.clip)]
+            elif args.chronological:
+                out.sort(key=lambda m: (int(m.get("steps", 0)), int(m["id"])))
+            else:
+                # Show newest discoveries first during live training replay, then walk through history!
+                out.sort(key=lambda m: (-int(m.get("steps", 0)), -int(m["id"])))
+            return out
+
+        meta = _filter_and_sort(meta_all)
+        print(
+            f"Loaded {len(meta)} playable 3D simulator clips for {robot} from {npz_path}\n"
+            f"  Live Auto-Reload: ON (automatically picks up newly saved training highlights!)\n"
+            f"  Order           : {'Chronological (Birth #0 -> Latest)' if args.chronological else 'Newest Highlights First (pass --chronological for Birth #0 -> Latest)'}"
+        )
         with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
-            viewer.cam.distance = 2.0 if robot == "snake" else 2.8
-            viewer.cam.elevation = -24.0
-            viewer.cam.azimuth = 125.0
+            viewer.cam.distance = 2.0 if robot == "snake" else 2.75
+            viewer.cam.elevation = -23.0
+            viewer.cam.azimuth = 126.0
             idx = 0
             while viewer.is_running() and meta:
-                m = meta[idx]
+                if npz_path.exists():
+                    try:
+                        cur_mt = npz_path.stat().st_mtime
+                        if cur_mt > last_mtime:
+                            bundle = np.load(npz_path, allow_pickle=False)
+                            meta_all = json.loads(str(bundle["metadata_json"]))
+                            meta = _filter_and_sort(meta_all)
+                            last_mtime = cur_mt
+                            idx = 0
+                            print(f"\n  [LIVE HIGHLIGHTS RELOADED] Now {len(meta)} playable 3D clips in {npz_path}!")
+                    except Exception:
+                        pass
+
+                m = meta[idx % len(meta)]
                 q_seq = bundle[m["key"]]
-                print(f"\n=== [{m['category'].upper()}] {m['title']} ===\n    {m['subtitle']} ({len(q_seq)} frames)")
-                for fq in q_seq:
+                t_seq = bundle[m["target_key"]] if m.get("target_key") in bundle else None
+                p_seq = bundle[m["pt_key"]] if m.get("pt_key") in bundle else None
+                b_seq = bundle[m["temp_key"]] if m.get("temp_key") in bundle else None
+                print(
+                    f"\n=== [Clip #{m['id']:02d} | {m['category'].upper()}] {m['title']} ===\n"
+                    f"    {m['subtitle']} ({len(q_seq)} frames = {len(q_seq)*0.04:.1f}s)"
+                )
+                for fi, fq in enumerate(q_seq):
                     if not viewer.is_running():
                         break
                     t0 = time.perf_counter()
                     env.data.qpos[:] = fq
                     env.data.qvel[:] = 0.0
                     mujoco.mj_forward(env.model, env.data)
+                    viewer.user_scn.ngeom = 0
+                    if t_seq is not None and p_seq is not None:
+                        tb = float(b_seq[fi]) if b_seq is not None else 0.0
+                        _add_3d_target_markers(viewer.user_scn, p_seq[fi], t_seq[fi], boredom_temp=tb)
                     viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
                     viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
-                    viewer.cam.lookat[2] = max(0.18, float(env.data.body(env._top_body_name).xpos[2]) * 0.45)
+                    viewer.cam.lookat[2] = max(0.18, float(env.data.body(env._top_body_name).xpos[2]) * 0.46)
                     viewer.sync()
                     rem = dt - (time.perf_counter() - t0)
                     if rem > 0:
                         time.sleep(rem)
-                pause_end = time.perf_counter() + 0.65
+                pause_end = time.perf_counter() + 0.60
                 while viewer.is_running() and time.perf_counter() < pause_end:
                     viewer.sync()
                     time.sleep(0.05)
-                idx = (idx + 1) % len(meta)
+                idx = (idx + 1) % max(1, len(meta))
         return
 
     if args.museum is not None:
@@ -584,7 +636,8 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
-    if ckpt is not None and ckpt.get("algo") == "spatial_keypoint_ppo_v4":
+    if ckpt is not None and ckpt.get("algo") in ("spatial_keypoint_ppo_v4", "spatial_keypoint_ppo_v5"):
+        is_v5 = ckpt.get("algo") == "spatial_keypoint_ppo_v5"
         from spatial_keypoint_ppo import (
             AdaptiveTutorAI,
             BoredomReheatingActorCritic,
@@ -599,6 +652,7 @@ def main() -> None:
             _add_3d_target_markers,
             active_point_world_cpu,
             build_v4_input_cpu,
+            build_v5_input_cpu,
             step_basin_hopping_levy_cpu,
             update_muscle_fatigue_cpu,
             update_pid_integral_cpu,
@@ -654,6 +708,7 @@ def main() -> None:
         top_bid = int(env.model.body(env._top_body_name).id)
 
         obs, _ = env.reset()
+        cp_cur, lp_cur = env.compute_normal_pain()
         fatigue_np = np.zeros(act_dim, dtype=np.float32)
         prev_bx = env.data.xpos[r_bids].copy()
         prev_bq = env.data.xquat[r_bids].copy()
@@ -663,17 +718,15 @@ def main() -> None:
         def _next_tutor_goal() -> dict[str, Any]:
             nonlocal tour_cycle
             forced_g = None
-            tsucc = TUTOR_TARGET_SUCC
+            tsucc: float | None = None if is_v5 else TUTOR_TARGET_SUCC
             if not args.explore:
-                # Alternate head/top whole-body challenge with weakest-geom / full-body Tutor challenge
                 if tour_cycle % 2 == 0:
                     forced_g = morph_cpu["top_geom_idx"]
-                    tsucc = 0.60
+                    tsucc = min(0.55, float(tutor.cur_target_c)) if is_v5 else 0.60
                 tour_cycle += 1
             prop = tutor.propose_goal_cpu(
                 env, morph_cpu, fatigue_np, rng, device, forced_geom_idx=forced_g, target_succ=tsucc
             )
-            # Respect user `--goal-seconds` floor if larger than Tutor's base clock
             min_user_ticks = int(round(args.goal_seconds / (env.model.opt.timestep * env.frame_skip)))
             prop["dur_ticks"] = max(prop["dur_ticks"], min_user_ticks)
             return prop
@@ -690,16 +743,17 @@ def main() -> None:
         g_t, fine_dwell = 0, 0
         dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
 
+        ver_tag = "v5 Weak-Neck + Normal-Pain + Excitement Tutor" if is_v5 else "v4 Immortal Continuous-Point Tutor"
         print(
-            f"\nLoaded v4 Immortal Continuous-Point Tutor–Solver ({robot}) | steps={ckpt.get('steps', 0):,} | "
-            f"G={G} collision geoms (continuous interior+skin) | max_solved_Z*={tutor.max_solved_z:.2f}m\n"
+            f"\nLoaded {ver_tag} ({robot}) | steps={ckpt.get('steps', 0):,} | "
+            f"G={G} collision geoms | max_solved_Z*={tutor.max_solved_z:.2f}m | c_target={tutor.cur_target_c*100:.0f}%\n"
             f"  Live Auto-Reload: ON (hot-reloads BOTH Robot & Tutor AI whenever `latest.pt` updates!)\n"
             f"  Beam Color Cue : Cyan = calm PID / 2s Quench | Fiery Orange = Hot Lévy Macro-Kick!\n"
             f"  One Immortal Life: 0 episode resets! (Push/trip live anytime with Ctrl+Right-drag!)"
         )
         print(
             f"  [TUTOR] pt={cur_g['label']:16s} -> ({p1[0]:+.2f}, {p1[1]:+.2f}, z*={p1[2]:.2f}m) | "
-            f"pred_succ={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s"
+            f"pred_comp={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s"
         )
 
         with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
@@ -722,22 +776,29 @@ def main() -> None:
                             weak_i = int(torch.argmin(tutor.geom_competence).item())
                             print(
                                 f"  [LIVE HOT-RELOAD] steps={new_ckpt.get('steps', 0):,} | "
-                                f"max_solved_Z*={tutor.max_solved_z:.2f}m | weakest_geom={morph_cpu['geom_names'][weak_i]}"
-                                f"({float(tutor.geom_competence[weak_i].item())*100:.0f}%)"
+                                f"solZ*={tutor.max_solved_z:.2f}m | c_target={tutor.cur_target_c*100:.0f}% | "
+                                f"weakest={morph_cpu['geom_names'][weak_i]}({float(tutor.geom_competence[weak_i].item())*100:.0f}%)"
                             )
                     except Exception:
                         pass
 
                 rem_f = max(0.0, 1.0 - g_t / max(1.0, float(g_dur)))
-                feat, d_pos, d_phase, dp_ego_np, _ = build_v4_input_cpu(
-                    env, morph_cpu, obs, fatigue_np, prev_bx, prev_bq, link_idx, r_loc, is_surf,
-                    p1, pid_int, max_phi, T_cur, z_try, rem_f, device,
-                )
+                if is_v5:
+                    feat, d_pos, d_phase, dp_ego_np, _ = build_v5_input_cpu(
+                        env, morph_cpu, obs, fatigue_np, cp_cur, lp_cur, prev_bx, prev_bq,
+                        link_idx, r_loc, is_surf, p1, pid_int, max_phi, T_cur, z_try, rem_f, device,
+                    )
+                else:
+                    feat, d_pos, d_phase, dp_ego_np, _ = build_v4_input_cpu(
+                        env, morph_cpu, obs, fatigue_np, prev_bx, prev_bq, link_idx, r_loc, is_surf,
+                        p1, pid_int, max_phi, T_cur, z_try, rem_f, device,
+                    )
                 prev_bx = env.data.xpos[r_bids].copy()
                 prev_bq = env.data.xquat[r_bids].copy()
 
                 act = ac.act_deterministic(feat).squeeze(0).cpu().numpy()
                 obs, _, _, _, _ = env.step(act)
+                cp_cur, lp_cur = env.compute_normal_pain()
                 fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
                 pid_int = update_pid_integral_cpu(pid_int, dp_ego_np)
 
@@ -759,7 +820,8 @@ def main() -> None:
                     stall, d_phase, L, z_try, z_rem, quench_rem, rng
                 )
 
-                fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L) else 0
+                comf_ok = (not is_v5) or ((cp_cur + lp_cur) <= 0.65)
+                fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L and comf_ok) else 0
                 g_t += 1
                 if fine_dwell >= SOLVE_DWELL_TICKS or g_t >= g_dur:
                     tag = "SOLVED!" if fine_dwell >= SOLVE_DWELL_TICKS else "EXPIRED"
@@ -774,7 +836,7 @@ def main() -> None:
                     stall, z_try[:], z_rem, quench_rem, T_cur, g_t, fine_dwell = 0, 0.0, 0, 0, 0.0, 0, 0
                     print(
                         f"  [{tag:7s} -> NEXT TUTOR GOAL] pt={cur_g['label']:16s} -> ({p1[0]:+.2f}, {p1[1]:+.2f}, z*={p1[2]:.2f}m) | "
-                        f"pred_succ={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s"
+                        f"pred_comp={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s | pain=({cp_cur:.2f},{lp_cur:.2f})"
                     )
 
                 viewer.user_scn.ngeom = 0

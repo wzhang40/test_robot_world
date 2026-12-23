@@ -85,6 +85,12 @@ class UniversalMjWarpEnv:
         self._resting_touch = torch.as_tensor(
             cpu_env._resting_touch, dtype=torch.float32, device=self.device
         )
+        self._touch_f_cap = torch.as_tensor(
+            cpu_env._touch_f_cap, dtype=torch.float32, device=self.device
+        )
+        self._touch_body_weight = torch.as_tensor(
+            cpu_env._touch_body_weight, dtype=torch.float32, device=self.device
+        )
 
         # Named element indices resolved via MuJoCo named accessors
         self._root_body_id = int(self.model.body(self.root_name).id)
@@ -170,6 +176,7 @@ class UniversalMjWarpEnv:
         self.xquat = wp.to_torch(self.mjw_data.xquat)
         self.sensordata = wp.to_torch(self.mjw_data.sensordata)
         self.actuator_force = wp.to_torch(self.mjw_data.actuator_force)
+        self.qfrc_constraint = wp.to_torch(self.mjw_data.qfrc_constraint)
         self.ctrl = wp.to_torch(self.mjw_data.ctrl)
 
         self.smoothed_action = self._neutral_action.unsqueeze(0).repeat(self.num_envs, 1)
@@ -263,6 +270,44 @@ class UniversalMjWarpEnv:
         limit_pain = (0.12 * torch.clamp(qd_j - 3.5, min=0.0) * near_lim.float()).sum(dim=-1)
         total_pain = torch.nan_to_num(impact_pain + shock_pain + limit_pain, nan=15.0, posinf=15.0, neginf=0.0)
         return torch.clamp(total_pain, 0.0, 15.0)
+
+    def compute_normal_pain(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Exact GPU mirror of `BlindRobotEnv.compute_normal_pain()` -> `(contact_pain, ligament_pain)` `(N,)`."""
+        raw_touch = torch.clamp(self.sensordata[:, self._touch_idx], min=0.0)
+        safe_f = torch.maximum(1.15 * self._resting_touch, self._touch_f_cap).unsqueeze(0)
+        contact_p = (
+            self._touch_body_weight.unsqueeze(0)
+            * torch.clamp(raw_touch - safe_f, min=0.0)
+            / self._touch_f_cap.unsqueeze(0)
+        ).sum(dim=-1)
+
+        acc_3 = self.sensordata[:, self._acc_idx].reshape(self.num_envs, -1, 3)
+        acc_mag = torch.linalg.norm(acc_3, dim=-1)
+        contact_p = contact_p + (0.05 * torch.clamp(acc_mag - 50.0, min=0.0)).sum(dim=-1)
+
+        q_j = self.qpos[:, self._j_qpos_adrs]
+        qd_j = self.qvel[:, self._j_dof_adrs].abs()
+        qfrc_c = self.qfrc_constraint[:, self._j_dof_adrs]
+        lo = self._jnt_low.unsqueeze(0)
+        hi = self._jnt_high.unsqueeze(0)
+        lim_m = self._jnt_limited_mask.unsqueeze(0).float()
+
+        at_lo = (q_j <= (lo + 0.025)).float()
+        at_hi = (q_j >= (hi - 0.025)).float()
+        tau_stop = at_lo * torch.clamp(qfrc_c, min=0.0) + at_hi * torch.clamp(-qfrc_c, min=0.0)
+        over_rad = torch.clamp((lo - q_j) - 0.005, min=0.0) + torch.clamp((q_j - hi) - 0.005, min=0.0)
+        near_l = ((q_j <= (lo + 0.03)) | (q_j >= (hi - 0.03))).float()
+
+        lig_per_j = lim_m * (
+            1.8 * torch.clamp((tau_stop / self._max_forces.unsqueeze(0)) - 1.10, min=0.0)
+            + 25.0 * over_rad
+            + 0.15 * near_l * torch.clamp(qd_j - 3.0, min=0.0)
+        )
+        lig_p = lig_per_j.sum(dim=-1)
+        return (
+            torch.clamp(torch.nan_to_num(contact_p, nan=25.0, posinf=25.0, neginf=0.0), 0.0, 25.0),
+            torch.clamp(torch.nan_to_num(lig_p, nan=25.0, posinf=25.0, neginf=0.0), 0.0, 25.0),
+        )
 
     def reset_all(self, q_jitter: float = 0.0) -> torch.Tensor:
         ids = torch.arange(self.num_envs, device=self.device)

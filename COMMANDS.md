@@ -9,7 +9,17 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
 
 ```bash
-# 00. Immortal Continuous-Point Tutor-Solver GPU-PPO (`v4`: All 15 Geoms, 0 Resets, PID + Kick-Quench, Adaptive Clock)
+# 000. Weak-Neck + Universal Normal-Pain Tutor-Solver GPU-PPO (`v5`: 18-DOF Weak Neck, Continuous Judge, Excitement Annealing, 15% Naive (3L)^3, Live 3D Highlights!)
+.venv/bin/python spatial_keypoint_ppo.py --robot humanoid_neck --total-steps 240000000 --num-envs 2048 --save-dir checkpoints_spatial_ppo_neck_v5
+#      Watch almost-live (auto-reloads BOTH Robot & Tutor AI whenever `latest.pt` updates!):
+.venv/bin/python watch.py --checkpoint checkpoints_spatial_ppo_neck_v5/latest.pt --explore --goal-seconds 30
+#      Replay automatically archived 3D simulator highlights (with 3D target markers & live hot-reload while training runs!):
+.venv/bin/python watch.py --playable checkpoints_spatial_ppo_neck_v5/highlights.npz
+.venv/bin/python watch.py --playable checkpoints_spatial_ppo_neck_v5/highlights.npz --chronological
+#      Resume seamlessly from live immortal checkpoint (preserves all worlds, Tutor AI, & recorded highlights.npz):
+.venv/bin/python spatial_keypoint_ppo.py --robot humanoid_neck --total-steps 320000000 --num-envs 2048 --resume checkpoints_spatial_ppo_neck_v5/latest.pt --save-dir checkpoints_spatial_ppo_neck_v5
+
+# 00. Rigid-Neck Immortal Continuous-Point Tutor-Solver GPU-PPO (`v4`: All 15 Geoms, 0 Resets, PID + Kick-Quench, Adaptive Clock)
 .venv/bin/python spatial_keypoint_ppo.py --robot humanoid_open --total-steps 220000000 --num-envs 2048 --save-dir checkpoints_spatial_ppo_humanoid_v4
 #     Resume seamlessly from live immortal checkpoint:
 .venv/bin/python spatial_keypoint_ppo.py --robot humanoid_open --total-steps 300000000 --num-envs 2048 --resume checkpoints_spatial_ppo_humanoid_v4/latest.pt --save-dir checkpoints_spatial_ppo_humanoid_v4
