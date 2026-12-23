@@ -525,6 +525,12 @@ def main() -> None:
     parser.add_argument("--random", action="store_true")
     parser.add_argument("--stochastic", action="store_true")
     parser.add_argument("--max-steps", type=int, default=400)
+    parser.add_argument(
+        "--goal-seconds",
+        type=float,
+        default=30.0,
+        help="Max seconds allowed to solve each live target before switching (switches early in 1.0s once solved!)",
+    )
     args = parser.parse_args()
 
     if args.playable is not None:
@@ -578,6 +584,527 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
+    if ckpt is not None and ckpt.get("algo") == "spatial_keypoint_ppo_v4":
+        from spatial_keypoint_ppo import (
+            AdaptiveTutorAI,
+            BoredomReheatingActorCritic,
+            LOG_EPS,
+            MAX_OVERTIMES,
+            OVERTIME_MIN_GAIN,
+            OVERTIME_TICKS,
+            SOLVE_DWELL_TICKS,
+            SOLVE_TOL_FRAC,
+            TUTOR_TARGET_SUCC,
+            Z_TRY_DIM,
+            _add_3d_target_markers,
+            active_point_world_cpu,
+            build_v4_input_cpu,
+            step_basin_hopping_levy_cpu,
+            update_muscle_fatigue_cpu,
+            update_pid_integral_cpu,
+        )
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        ckpt_path = Path(args.checkpoint)
+        last_mtime = ckpt_path.stat().st_mtime if ckpt_path.exists() else 0.0
+        last_reload_check = time.perf_counter()
+
+        robot = args.robot or ckpt.get("robot", "humanoid_open")
+        noise = args.sensor_noise if args.sensor_noise is not None else 0.01
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+        ac = BoredomReheatingActorCritic(
+            int(ckpt["in_dim"]), int(ckpt["act_dim"]), z_dim=int(ckpt.get("z_dim", Z_TRY_DIM))
+        ).to(device)
+        ac.load_state_dict(ckpt["ac_state"])
+        ac.eval()
+
+        morph_cpu = {
+            "K": int(ckpt["K"]),
+            "G": int(ckpt["G"]),
+            "L_span": float(ckpt["L_span"]),
+            "robot_bids_list": list(ckpt["robot_bids_list"]),
+            "link_names": list(ckpt["link_names"]),
+            "geom_names": list(ckpt["geom_names"]),
+            "geom_link_idx": torch.as_tensor(ckpt["geom_link_idx_np"], dtype=torch.long, device=device),
+            "geom_link_idx_np": ckpt["geom_link_idx_np"],
+            "geom_types_np": ckpt["geom_types_np"],
+            "geom_sizes_np": ckpt["geom_sizes_np"],
+            "geom_rbounds_np": ckpt["geom_rbounds_np"],
+            "geom_pos_np": ckpt["geom_pos_np"],
+            "geom_quat_np": ckpt["geom_quat_np"],
+            "geom_base_prior": torch.as_tensor(ckpt["geom_base_prior_np"], dtype=torch.float32, device=device),
+            "geom_base_prior_np": ckpt["geom_base_prior_np"],
+            "z_floor": float(ckpt["z_floor"]),
+            "arena_bound": float(ckpt["arena_bound"]),
+            "max_pair_dist": ckpt["max_pair_dist"],
+            "extremity_idx": int(ckpt["extremity_idx"]),
+            "top_link_idx": int(ckpt["top_link_idx"]),
+            "top_geom_idx": int(ckpt["top_geom_idx"]),
+            "ext_geom_idx": int(ckpt["ext_geom_idx"]),
+        }
+        tutor = AdaptiveTutorAI(morph_cpu, device=device)
+        tutor.load_state(ckpt["tutor"])
+        tutor.eval()
+
+        L = morph_cpu["L_span"]
+        G = morph_cpu["G"]
+        r_bids = morph_cpu["robot_bids_list"]
+        act_dim = int(ckpt["act_dim"])
+        root_bid = int(env.model.body(env._root_name).id)
+        top_bid = int(env.model.body(env._top_body_name).id)
+
+        obs, _ = env.reset()
+        fatigue_np = np.zeros(act_dim, dtype=np.float32)
+        prev_bx = env.data.xpos[r_bids].copy()
+        prev_bq = env.data.xquat[r_bids].copy()
+        rng = np.random.default_rng(42)
+        tour_cycle = 0
+
+        def _next_tutor_goal() -> dict[str, Any]:
+            nonlocal tour_cycle
+            forced_g = None
+            tsucc = TUTOR_TARGET_SUCC
+            if not args.explore:
+                # Alternate head/top whole-body challenge with weakest-geom / full-body Tutor challenge
+                if tour_cycle % 2 == 0:
+                    forced_g = morph_cpu["top_geom_idx"]
+                    tsucc = 0.60
+                tour_cycle += 1
+            prop = tutor.propose_goal_cpu(
+                env, morph_cpu, fatigue_np, rng, device, forced_geom_idx=forced_g, target_succ=tsucc
+            )
+            # Respect user `--goal-seconds` floor if larger than Tutor's base clock
+            min_user_ticks = int(round(args.goal_seconds / (env.model.opt.timestep * env.frame_skip)))
+            prop["dur_ticks"] = max(prop["dur_ticks"], min_user_ticks)
+            return prop
+
+        cur_g = _next_tutor_goal()
+        link_idx, r_loc, is_surf, p1, g_dur = (
+            cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"], cur_g["p_world"], cur_g["dur_ticks"]
+        )
+        x0 = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
+        max_phi = -math.log(float(np.linalg.norm(p1 - x0)) / L + LOG_EPS)
+        last_ot_phi, ot_used = max_phi, 0
+        pid_int = np.zeros(3, dtype=np.float32)
+        stall, z_try, z_rem, quench_rem, T_cur = 0, np.zeros(Z_TRY_DIM, dtype=np.float32), 0, 0, 0.0
+        g_t, fine_dwell = 0, 0
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+        print(
+            f"\nLoaded v4 Immortal Continuous-Point Tutor–Solver ({robot}) | steps={ckpt.get('steps', 0):,} | "
+            f"G={G} collision geoms (continuous interior+skin) | max_solved_Z*={tutor.max_solved_z:.2f}m\n"
+            f"  Live Auto-Reload: ON (hot-reloads BOTH Robot & Tutor AI whenever `latest.pt` updates!)\n"
+            f"  Beam Color Cue : Cyan = calm PID / 2s Quench | Fiery Orange = Hot Lévy Macro-Kick!\n"
+            f"  One Immortal Life: 0 episode resets! (Push/trip live anytime with Ctrl+Right-drag!)"
+        )
+        print(
+            f"  [TUTOR] pt={cur_g['label']:16s} -> ({p1[0]:+.2f}, {p1[1]:+.2f}, z*={p1[2]:.2f}m) | "
+            f"pred_succ={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s"
+        )
+
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 1.95 if robot == "snake" else 2.65
+            viewer.cam.elevation = -21.0
+            viewer.cam.azimuth = 126.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                if (t0 - last_reload_check) >= 1.0 and ckpt_path.exists():
+                    last_reload_check = t0
+                    try:
+                        cur_mtime = ckpt_path.stat().st_mtime
+                        if cur_mtime > last_mtime:
+                            new_ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                            ac.load_state_dict(new_ckpt["ac_state"])
+                            ac.eval()
+                            tutor.load_state(new_ckpt["tutor"])
+                            tutor.eval()
+                            last_mtime = cur_mtime
+                            weak_i = int(torch.argmin(tutor.geom_competence).item())
+                            print(
+                                f"  [LIVE HOT-RELOAD] steps={new_ckpt.get('steps', 0):,} | "
+                                f"max_solved_Z*={tutor.max_solved_z:.2f}m | weakest_geom={morph_cpu['geom_names'][weak_i]}"
+                                f"({float(tutor.geom_competence[weak_i].item())*100:.0f}%)"
+                            )
+                    except Exception:
+                        pass
+
+                rem_f = max(0.0, 1.0 - g_t / max(1.0, float(g_dur)))
+                feat, d_pos, d_phase, dp_ego_np, _ = build_v4_input_cpu(
+                    env, morph_cpu, obs, fatigue_np, prev_bx, prev_bq, link_idx, r_loc, is_surf,
+                    p1, pid_int, max_phi, T_cur, z_try, rem_f, device,
+                )
+                prev_bx = env.data.xpos[r_bids].copy()
+                prev_bq = env.data.xquat[r_bids].copy()
+
+                act = ac.act_deterministic(feat).squeeze(0).cpu().numpy()
+                obs, _, _, _, _ = env.step(act)
+                fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
+                pid_int = update_pid_integral_cpu(pid_int, dp_ego_np)
+
+                phi_now = -math.log(d_phase / L + LOG_EPS)
+                if phi_now > max_phi + 0.015 or d_phase <= 0.040 * L:
+                    stall = 0
+                    quench_rem = 0
+                else:
+                    stall += 1
+                max_phi = max(max_phi, phi_now)
+
+                if ot_used < MAX_OVERTIMES and (max_phi - last_ot_phi) >= OVERTIME_MIN_GAIN and (g_dur - g_t) < 100:
+                    g_dur += OVERTIME_TICKS
+                    ot_used += 1
+                    last_ot_phi = max_phi
+                    print(f"    [+4.0s OVERTIME] Breakthrough to err={d_pos*100:.1f}cm! Extended clock -> {g_dur*0.04:.1f}s")
+
+                z_try, z_rem, quench_rem, T_cur = step_basin_hopping_levy_cpu(
+                    stall, d_phase, L, z_try, z_rem, quench_rem, rng
+                )
+
+                fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L) else 0
+                g_t += 1
+                if fine_dwell >= SOLVE_DWELL_TICKS or g_t >= g_dur:
+                    tag = "SOLVED!" if fine_dwell >= SOLVE_DWELL_TICKS else "EXPIRED"
+                    cur_g = _next_tutor_goal()
+                    link_idx, r_loc, is_surf, p1, g_dur = (
+                        cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"], cur_g["p_world"], cur_g["dur_ticks"]
+                    )
+                    x0 = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
+                    max_phi = -math.log(float(np.linalg.norm(p1 - x0)) / L + LOG_EPS)
+                    last_ot_phi, ot_used = max_phi, 0
+                    pid_int[:] = 0.0
+                    stall, z_try[:], z_rem, quench_rem, T_cur, g_t, fine_dwell = 0, 0.0, 0, 0, 0.0, 0, 0
+                    print(
+                        f"  [{tag:7s} -> NEXT TUTOR GOAL] pt={cur_g['label']:16s} -> ({p1[0]:+.2f}, {p1[1]:+.2f}, z*={p1[2]:.2f}m) | "
+                        f"pred_succ={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s"
+                    )
+
+                viewer.user_scn.ngeom = 0
+                pt_draw = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
+                _add_3d_target_markers(viewer.user_scn, pt_draw, p1, boredom_temp=T_cur)
+                viewer.cam.lookat[0] = float(env.data.xpos[root_bid, 0])
+                viewer.cam.lookat[1] = float(env.data.xpos[root_bid, 1])
+                viewer.cam.lookat[2] = max(0.20, float(env.data.xpos[top_bid, 2]) * 0.48)
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
+
+    if ckpt is not None and ckpt.get("algo") == "spatial_keypoint_ppo_v3":
+        from spatial_keypoint_ppo import (
+            BoredomReheatingActorCritic,
+             LOG_EPS,
+            Z_TRY_DIM,
+            _add_3d_target_markers,
+            build_v3_input_cpu,
+            compute_all_body_points_cpu,
+            compute_boredom_temp_cpu,
+            rel_goal_to_world_cpu,
+            select_frontier_showcase_goals,
+            step_levy_boredom_macro_cpu,
+            update_muscle_fatigue_cpu,
+            update_pid_integral_cpu,
+        )
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        ckpt_path = Path(args.checkpoint)
+        last_mtime = ckpt_path.stat().st_mtime if ckpt_path.exists() else 0.0
+        last_reload_check = time.perf_counter()
+
+        robot = args.robot or ckpt.get("robot", "humanoid_open")
+        noise = args.sensor_noise if args.sensor_noise is not None else 0.01
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+        ac = BoredomReheatingActorCritic(
+            int(ckpt["in_dim"]), int(ckpt["act_dim"]), z_dim=int(ckpt.get("z_dim", Z_TRY_DIM))
+        ).to(device)
+        ac.load_state_dict(ckpt["ac_state"])
+        ac.eval()
+
+        morph_cpu = {
+            "K": int(ckpt["K"]),
+            "P": int(ckpt["P"]),
+            "L_span": float(ckpt["L_span"]),
+            "robot_bids_list": list(ckpt["robot_bids_list"]),
+            "link_names": list(ckpt["link_names"]),
+            "pt_link_np": ckpt["pt_link_np"],
+            "pt_local_np": ckpt["pt_local_np"],
+            "pt_is_surface_np": ckpt["pt_is_surface_np"],
+            "pt_labels": list(ckpt["pt_labels"]),
+            "arena_bound": float(ckpt["arena_bound"]),
+            "max_pair_dist": ckpt["max_pair_dist"],
+            "extremity_idx": int(ckpt["extremity_idx"]),
+            "top_link_idx": int(ckpt.get("top_link_idx", 0)),
+        }
+        L = morph_cpu["L_span"]
+        P = morph_cpu["P"]
+        pt_labels = morph_cpu["pt_labels"]
+        act_dim = int(ckpt["act_dim"])
+        root_bid = int(env.model.body(env._root_name).id)
+        top_bid = int(env.model.body(env._top_body_name).id)
+
+        tree_state = ckpt["goal_tree"]
+        m_pts_np = tree_state["mastered_pts"].numpy()
+        m_rel_np = tree_state["mastered_rel_targets"].numpy()
+        picks = select_frontier_showcase_goals(tree_state, morph_cpu)
+        tour_seq = [picks["stand"], picks["walk"], picks["walk"], picks["apex"], picks["extremity"]]
+
+        obs, _ = env.reset()
+        fatigue_np = np.zeros(act_dim, dtype=np.float32)
+        prev_pts_np = compute_all_body_points_cpu(env.data, morph_cpu)
+        rng = np.random.default_rng(42)
+
+        def _spawn_v3_goal(pt_i: int, rel_i: np.ndarray) -> tuple[int, np.ndarray, np.ndarray, float, int, np.ndarray, int]:
+            pw = rel_goal_to_world_cpu(
+                env.data.xpos[root_bid], env.data.xquat[root_bid], rel_i, morph_cpu["arena_bound"]
+            )
+            cur_p = compute_all_body_points_cpu(env.data, morph_cpu)[pt_i]
+            d0 = float(np.linalg.norm(pw - cur_p))
+            phi0 = -math.log(d0 / L + LOG_EPS)
+            return (
+                pt_i,
+                pw,
+                np.zeros(3, dtype=np.float32),
+                phi0,
+                0,
+                np.zeros(Z_TRY_DIM, dtype=np.float32),
+                0,
+            )
+
+        def _sample_balanced_explore_goal() -> tuple[int, np.ndarray]:
+            # Stratify across body links FIRST (so feet/hands with higher max z* never drown out head/torso/pelvis!),
+            # then pick from the outer top-half frontier (`z* + 0.5 * horiz`) of THAT chosen body link!
+            m_links_cur = tree_state["mastered_links"].numpy()
+            present_links = np.unique(m_links_cur)
+            chosen_b = int(rng.choice(present_links))
+            b_idx_pool = np.where(m_links_cur == chosen_b)[0]
+            scores_b = m_rel_np[b_idx_pool, 2] + 0.5 * np.hypot(m_rel_np[b_idx_pool, 0], m_rel_np[b_idx_pool, 1])
+            ord_b = b_idx_pool[np.argsort(-scores_b)]
+            top_b = ord_b[: max(1, (len(ord_b) + 1) // 2)]
+            pm_i = int(rng.choice(top_b))
+            return int(m_pts_np[pm_i]), m_rel_np[pm_i]
+
+        wp_stage = 0
+        if args.explore:
+            sel_pt, sel_rel = _sample_balanced_explore_goal()
+            pt_id, p1, pid_int, max_phi, stall, z_try, z_rem = _spawn_v3_goal(sel_pt, sel_rel)
+        else:
+            pt_id, p1, pid_int, max_phi, stall, z_try, z_rem = _spawn_v3_goal(*tour_seq[0])
+
+        g_dur = max(50, int(round(args.goal_seconds / (env.model.opt.timestep * env.frame_skip))))
+        g_t, fine_dwell, quench_rem = 0, 0, 0
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+        print(
+            f"\nLoaded v3 64-Point Body-Cloud + PID + Lévy-Reheating PPO ({robot}) | steps={ckpt.get('steps', 0):,} | "
+            f"P={P} interior+surface pts | mastered_nodes={len(m_pts_np)}\n"
+            f"  Target Budget  : {args.goal_seconds:.1f}s max per unsolved target ({g_dur} steps; switches in 1.0s once solved!)\n"
+            f"  Live Auto-Reload: ON (automatically loads newer `latest.pt` while training runs!)\n"
+            f"  Beam Color Cue : Cyan = calm PID exploitation | Fiery Orange = bored/stalled -> Lévy macro-kick!\n"
+            f"  Mode           : {'Continuous Frontier-Tree Play (--explore)' if args.explore else 'Frontier Stand, Walk, Jump & Surface-Point Tour'} "
+            f"(Poke/push live with Ctrl+Right-drag!)"
+        )
+        print(f"  -> Target: point={pt_labels[pt_id]} -> ({p1[0]:.2f}, {p1[1]:.2f}, z*={p1[2]:.2f}m)")
+
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 1.95 if robot == "snake" else 2.65
+            viewer.cam.elevation = -21.0
+            viewer.cam.azimuth = 126.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                # Check once per second if background training atomically swapped a newer `latest.pt`
+                if (t0 - last_reload_check) >= 1.0 and ckpt_path.exists():
+                    last_reload_check = t0
+                    try:
+                        cur_mtime = ckpt_path.stat().st_mtime
+                        if cur_mtime > last_mtime:
+                            new_ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+                            ac.load_state_dict(new_ckpt["ac_state"])
+                            ac.eval()
+                            tree_state = new_ckpt["goal_tree"]
+                            m_pts_np = tree_state["mastered_pts"].numpy()
+                            m_rel_np = tree_state["mastered_rel_targets"].numpy()
+                            picks = select_frontier_showcase_goals(tree_state, morph_cpu)
+                            tour_seq = [picks["stand"], picks["walk"], picks["walk"], picks["apex"], picks["extremity"]]
+                            last_mtime = cur_mtime
+                            print(
+                                f"  [LIVE HOT-RELOAD] steps={new_ckpt.get('steps', 0):,} | "
+                                f"mastered={len(m_pts_np)} | max_Z*={float(m_rel_np[:, 2].max()):.2f}m"
+                            )
+                    except Exception:
+                        pass
+
+                cur_pts_np = compute_all_body_points_cpu(env.data, morph_cpu)
+                rem_f = max(0.0, 1.0 - g_t / float(g_dur))
+                feat, d_pos, d_phase, dp_ego_np, T_bored = build_v3_input_cpu(
+                    env, morph_cpu, obs, fatigue_np, prev_pts_np, cur_pts_np, pt_id, p1,
+                    pid_int, max_phi, stall, z_try, rem_f, device,
+                )
+                prev_pts_np = cur_pts_np
+                act = ac.act_deterministic(feat).squeeze(0).cpu().numpy()
+                obs, _, _, _, _ = env.step(act)
+                fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
+                pid_int = update_pid_integral_cpu(pid_int, dp_ego_np)
+
+                phi_now = -math.log(d_phase / L + LOG_EPS)
+                if phi_now > max_phi + 0.015 or d_phase <= 0.040 * L:
+                    stall = 0
+                    quench_rem = 0
+                else:
+                    stall += 1
+                max_phi = max(max_phi, phi_now)
+
+                # Basin-Hopping (Kick -> Cold Quench): after each hot Lévy macro-kick finishes (`z_rem == 1 -> 0`),
+                # give 50 ticks (2.0s) of cold `T=0` PID exploitation from the new posture before kicking again!
+                if quench_rem > 0:
+                    quench_rem -= 1
+                    T_next = 0.0
+                    z_try[:] = 0.0
+                    z_rem = 0
+                else:
+                    prev_z_rem = z_rem
+                    T_next = compute_boredom_temp_cpu(stall, d_phase, L)
+                    z_try, z_rem = step_levy_boredom_macro_cpu(T_next, z_try, z_rem, rng)
+                    if prev_z_rem == 1 and T_next >= 0.05:
+                        quench_rem = 50
+                        z_try[:] = 0.0
+                        z_rem = 0
+
+                fine_dwell = (fine_dwell + 1) if (d_phase <= 0.032 * L) else 0
+                g_t += 1
+                if fine_dwell >= 25 or g_t >= g_dur:
+                    if args.explore:
+                        sel_pt, sel_rel = _sample_balanced_explore_goal()
+                        pt_id, p1, pid_int, max_phi, stall, z_try, z_rem = _spawn_v3_goal(sel_pt, sel_rel)
+                    else:
+                        wp_stage = (wp_stage + 1) % len(tour_seq)
+                        pt_id, p1, pid_int, max_phi, stall, z_try, z_rem = _spawn_v3_goal(*tour_seq[wp_stage])
+                    g_t, fine_dwell, quench_rem = 0, 0, 0
+                    print(f"  -> Target: point={pt_labels[pt_id]} -> ({p1[0]:.2f}, {p1[1]:.2f}, z*={p1[2]:.2f}m)")
+
+                viewer.user_scn.ngeom = 0
+                cur_pts_draw = compute_all_body_points_cpu(env.data, morph_cpu)
+                _add_3d_target_markers(viewer.user_scn, cur_pts_draw[pt_id], p1, boredom_temp=T_bored)
+                viewer.cam.lookat[0] = float(env.data.xpos[root_bid, 0])
+                viewer.cam.lookat[1] = float(env.data.xpos[root_bid, 1])
+                viewer.cam.lookat[2] = max(0.20, float(env.data.xpos[top_bid, 2]) * 0.48)
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
+
+    if ckpt is not None and ckpt.get("algo") == "spatial_keypoint_ppo_v2":
+        from spatial_keypoint_ppo import (
+            SpatialKeypointActorCritic,
+            _add_3d_target_markers,
+            build_single_target_input_cpu,
+            rel_goal_to_world_cpu,
+            select_frontier_showcase_goals,
+            update_muscle_fatigue_cpu,
+        )
+
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        robot = args.robot or ckpt.get("robot", "humanoid_open")
+        noise = args.sensor_noise if args.sensor_noise is not None else 0.01
+        env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+        ac = SpatialKeypointActorCritic(int(ckpt["in_dim"]), int(ckpt["act_dim"])).to(device)
+        ac.load_state_dict(ckpt["ac_state"])
+        ac.eval()
+
+        morph_cpu = {
+            "K": int(ckpt["K"]),
+            "L_span": float(ckpt["L_span"]),
+            "robot_bids_list": list(ckpt["robot_bids_list"]),
+            "link_names": list(ckpt["link_names"]),
+            "arena_bound": float(ckpt["arena_bound"]),
+            "max_pair_dist": ckpt["max_pair_dist"],
+            "extremity_idx": int(ckpt["extremity_idx"]),
+            "top_link_idx": int(ckpt.get("top_link_idx", 0)),
+        }
+        L = morph_cpu["L_span"]
+        K = morph_cpu["K"]
+        r_bids = morph_cpu["robot_bids_list"]
+        lnames = morph_cpu["link_names"]
+        act_dim = int(ckpt["act_dim"])
+        root_bid = int(env.model.body(env._root_name).id)
+        top_bid = int(env.model.body(env._top_body_name).id)
+
+        tree_state = ckpt["goal_tree"]
+        m_links_np = tree_state["mastered_links"].numpy()
+        m_rel_np = tree_state["mastered_rel_targets"].numpy()
+        picks = select_frontier_showcase_goals(tree_state, morph_cpu)
+        tour_seq = [picks["stand"], picks["walk"], picks["walk"], picks["apex"], picks["extremity"]]
+
+        obs, _ = env.reset()
+        fatigue_np = np.zeros(act_dim, dtype=np.float32)
+        prev_all_np = env.data.xpos[r_bids].copy()
+        rng = np.random.default_rng(42)
+
+        def _spawn_from_rel(b_i: int, rel_i: np.ndarray) -> tuple[int, np.ndarray]:
+            pw = rel_goal_to_world_cpu(
+                env.data.xpos[root_bid], env.data.xquat[root_bid], rel_i, morph_cpu["arena_bound"]
+            )
+            return b_i, pw
+
+        wp_stage = 0
+        if args.explore:
+            order = np.argsort(-(m_rel_np[:, 2] + 0.5 * np.hypot(m_rel_np[:, 0], m_rel_np[:, 1])))
+            top_pool = order[: max(1, min(64, max(4, len(order) // 2)))]
+            pm = int(rng.choice(top_pool))
+            b1, p1 = _spawn_from_rel(int(m_links_np[pm]), m_rel_np[pm])
+        else:
+            b1, p1 = _spawn_from_rel(*tour_seq[0])
+
+        g_t, g_dur, fine_dwell = 0, 95, 0
+        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+        print(
+            f"\nLoaded Single-Target LP Goal-Tree GPU-PPO ({robot}) | steps={ckpt.get('steps', 0):,} | "
+            f"mastered_branches={len(m_links_np)} | L_span={L:.2f}m\n"
+            f"  Mode: {'Continuous Learned Frontier-Tree Play (--explore)' if args.explore else 'Learned Frontier Stand, Walk, Jump & Extremity Tour'} "
+            f"(Poke/push live with Ctrl+Right-drag!)"
+        )
+        print(f"  -> Target: link={lnames[b1]} -> ({p1[0]:.2f}, {p1[1]:.2f}, z*={p1[2]:.2f}m)")
+
+        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
+            viewer.cam.distance = 1.95 if robot == "snake" else 2.65
+            viewer.cam.elevation = -21.0
+            viewer.cam.azimuth = 126.0
+            while viewer.is_running():
+                t0 = time.perf_counter()
+                rem_f = max(0.0, 1.0 - g_t / float(g_dur))
+                feat, d_pos, d_phase, cur_all_np = build_single_target_input_cpu(
+                    env, morph_cpu, obs, fatigue_np, prev_all_np, b1, p1, rem_f, device
+                )
+                prev_all_np = cur_all_np
+                act = ac.act_deterministic(feat).squeeze(0).cpu().numpy()
+                obs, _, _, _, _ = env.step(act)
+                fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
+
+                fine_dwell = (fine_dwell + 1) if (d_phase <= 0.035 * L) else 0
+                g_t += 1
+                if fine_dwell >= 25 or g_t >= g_dur:
+                    if args.explore:
+                        order = np.argsort(-(m_rel_np[:, 2] + 0.5 * np.hypot(m_rel_np[:, 0], m_rel_np[:, 1])))
+                        top_pool = order[: max(1, min(64, max(4, len(order) // 2)))]
+                        pm = int(rng.choice(top_pool))
+                        b1, p1 = _spawn_from_rel(int(m_links_np[pm]), m_rel_np[pm])
+                    else:
+                        wp_stage = (wp_stage + 1) % len(tour_seq)
+                        b1, p1 = _spawn_from_rel(*tour_seq[wp_stage])
+                    g_t, fine_dwell = 0, 0
+                    print(f"  -> Target: link={lnames[b1]} -> ({p1[0]:.2f}, {p1[1]:.2f}, z*={p1[2]:.2f}m)")
+
+                viewer.user_scn.ngeom = 0
+                _add_3d_target_markers(viewer.user_scn, env.data.xpos[r_bids[b1]], p1)
+                viewer.cam.lookat[0] = float(env.data.xpos[root_bid, 0])
+                viewer.cam.lookat[1] = float(env.data.xpos[root_bid, 1])
+                viewer.cam.lookat[2] = max(0.20, float(env.data.xpos[top_bid, 2]) * 0.48)
+                viewer.sync()
+                rem = dt - (time.perf_counter() - t0)
+                if rem > 0:
+                    time.sleep(rem)
+        return
+
     if ckpt is not None and ckpt.get("algo") == "spatial_keypoint_ppo":
         from spatial_keypoint_ppo import (
             SpatialKeypointActorCritic,
@@ -600,6 +1127,7 @@ def main() -> None:
             "arena_bound": float(ckpt["arena_bound"]),
             "max_pair_dist": ckpt["max_pair_dist"],
             "extremity_idx": int(ckpt["extremity_idx"]),
+            "top_link_idx": int(ckpt.get("top_link_idx", 0)),
         }
         K = morph_cpu["K"]
         L = morph_cpu["L_span"]

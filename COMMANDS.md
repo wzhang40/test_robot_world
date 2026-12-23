@@ -9,14 +9,15 @@ All commands assume you are in `/home/ag/Desktop/test_robot_world` and use the p
 Decouples **"what can this body possibly do in this world under noise?"** (Program 1: [atlas_builder.py](atlas_builder.py) on `1,024` parallel CUDA `MJWarp` worlds via [universal_gpu_env.py](universal_gpu_env.py)) from **"compose & execute shortest transits, max-control hubs, or high-virtuosity ('fun') routines continuously from birth with zero state-teleporting"** (Program 2: [compose_trajectories.py](compose_trajectories.py) + [watch.py](watch.py)).
 
 ```bash
-# 00. Fast Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO Explorer (~10-38 min on RTX 4070 Laptop GPU!)
-#     Introspects any body's rigid links, chains random 1-or-2 body-point 3D spatial targets with 0 mid-episode resets,
-#     and renders 0-teleport showcase MP4s, filmstrips, and 3D playable trajectories:
-.venv/bin/python spatial_keypoint_ppo.py --robot humanoid_open --total-steps 180000000 --num-envs 2048 --save-dir checkpoints_spatial_ppo_humanoid
-.venv/bin/python spatial_keypoint_ppo.py --robot snake         --total-steps 60000000  --num-envs 2048 --save-dir checkpoints_spatial_ppo_snake
-.venv/bin/python spatial_keypoint_ppo.py --robot rover         --total-steps 60000000  --num-envs 2048 --save-dir checkpoints_spatial_ppo_rover
+# 00. Immortal Continuous-Point Tutor-Solver GPU-PPO (`v4`: All 15 Geoms, 0 Resets, PID + Kick-Quench, Adaptive Clock)
+.venv/bin/python spatial_keypoint_ppo.py --robot humanoid_open --total-steps 220000000 --num-envs 2048 --save-dir checkpoints_spatial_ppo_humanoid_v4
+#     Resume seamlessly from live immortal checkpoint:
+.venv/bin/python spatial_keypoint_ppo.py --robot humanoid_open --total-steps 300000000 --num-envs 2048 --resume checkpoints_spatial_ppo_humanoid_v4/latest.pt --save-dir checkpoints_spatial_ppo_humanoid_v4
+#     Watch live with dual Robot+Tutor auto-reload, exact continuous skin/core pin, & Kick-Quench boredom beam:
+.venv/bin/python watch.py --checkpoint checkpoints_spatial_ppo_humanoid_v4/latest.pt --explore --goal-seconds 30
+.venv/bin/python watch.py --playable checkpoints_spatial_ppo_humanoid_v4/playable_trajectories.npz
 
-#     Watch & interact live in 3D MuJoCo with glowing 3D target spheres + link-to-target beams (push/poke with Ctrl+Right-drag!):
+# 00b. Earlier Fast Random Body-Point Spatial Goal GPU-PPO Baselines (`v1` / `v3`)
 .venv/bin/python watch.py --checkpoint checkpoints_spatial_ppo_humanoid/latest.pt
 .venv/bin/python watch.py --checkpoint checkpoints_spatial_ppo_snake/latest.pt
 .venv/bin/python watch.py --playable checkpoints_spatial_ppo_humanoid/playable_trajectories.npz
