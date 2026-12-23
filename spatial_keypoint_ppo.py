@@ -44,6 +44,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from affordance_graph import (
+    AffordanceTransitionGraph,
+    rel_vel_to_world_gpu,
+    world_goal_to_rel_gpu,
+    world_vel_to_rel_gpu,
+)
 from blind_env import BlindRobotEnv
 from universal_gpu_env import UniversalMjWarpEnv, _quat_rotate_inv
 
@@ -51,8 +57,10 @@ LOG_EPS = 1e-3
 FATIGUE_LAMBDA = 0.975      # 40-tick (~1.6s @ 25Hz) muscle torque fatigue time constant
 PID_INT_LAMBDA = 0.94       # 17-tick (~0.67s @ 25Hz) leaky anti-windup integral horizon
 Z_TRY_DIM = 4               # 4D high-level macro-strategy intent vector
-SOLVE_TOL_FRAC = 0.035      # 3.5% of body span L_span (~4cm + near-zero speed)
-SOLVE_DWELL_TICKS = 25      # 1.0 full second of quiet balance required to count as solved
+SOLVE_TOL_FRAC = 0.035      # 3.5% of body span L_span (~4cm + near-zero speed for still targets)
+MOVING_TOL_FRAC = 0.075     # 7.5% of body span L_span (~9cm tracking tube for moving rabbit gaits)
+FLASH_PASS_FRAC = 0.075     # 7.5% of body span L_span instant 0-dwell pass-through radius for fast-flashing chains!
+SOLVE_DWELL_TICKS = 25      # 1.0 full second of quiet balance (or 32 ticks = 1.28s moving rabbit lock)
 PHI_GOAL = -math.log(SOLVE_TOL_FRAC + LOG_EPS)
 TUTOR_TARGET_SUCC = 0.72    # Legacy v4 target success rate (kept for v4 watch.py compatibility)
 TUTOR_V5_BASE_C = 0.68      # Tutor v5 consolidation target continuous competence
@@ -487,10 +495,11 @@ def active_point_world_cpu(
 # ----------------------------------------------------------------------
 
 class _JudgeNet(nn.Module):
-    """Single Judge MLP with monotonic distance-prior residual so Update-1 cold-start is physically calibrated."""
+    """Single Judge MLP with learnable boundary-condition prior so Update-1 bisection is smooth & scale-free."""
 
-    def __init__(self, in_dim: int) -> None:
+    def __init__(self, in_dim: int, dragonfly_prior: bool = False) -> None:
         super().__init__()
+        self.dragonfly_prior = dragonfly_prior
         self.net = nn.Sequential(
             nn.Linear(in_dim, 128),
             nn.LayerNorm(128),
@@ -502,33 +511,118 @@ class _JudgeNet(nn.Module):
         )
         nn.init.orthogonal_(self.net[-1].weight, gain=0.05)
         nn.init.zeros_(self.net[-1].bias)
+        if dragonfly_prior:
+            self.prior_b0 = nn.Parameter(torch.tensor(1.85))
+            self.raw_wd = nn.Parameter(torch.tensor(1.45))
+            self.raw_wv = nn.Parameter(torch.tensor(1.75))
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        # Last feature `x[..., -1]` is initial normalized distance `d0 / L`
-        d0_norm = x[..., -1]
         out = self.net(x)
-        # Distance prior: ~73% solve prob at d0=0.0, ~50% at d0=0.25L, ~5% at d0=1.0L before data overrides it!
+        if self.dragonfly_prior:
+            d_chal_norm = x[..., -2]
+            spd_avg_norm = x[..., -1]
+            prior_l = (
+                self.prior_b0
+                - 2.6 * F.softplus(self.raw_wd) * d_chal_norm
+                - 3.0 * F.softplus(self.raw_wv) * spd_avg_norm
+            )
+            solve_logit = out[..., 0] + prior_l
+            pred_phi_norm = torch.sigmoid(out[..., 1] + (0.65 - 1.8 * d_chal_norm - 1.8 * spd_avg_norm))
+            return solve_logit, pred_phi_norm
+        d0_norm = x[..., -1]
         solve_logit = out[..., 0] + (1.0 - 4.0 * d0_norm)
         pred_phi_norm = torch.sigmoid(out[..., 1] + (0.6 - 2.2 * d0_norm))
         return solve_logit, pred_phi_norm
 
 
-class AdaptiveTutorAI(nn.Module):
-    """Online 2-Judge Ensemble Tutor that eliminates weak body geoms, skips new-but-easy targets, & sets deadlines."""
+def evaluate_bezier_dragonfly_gpu(
+    p0: torch.Tensor,
+    p1: torch.Tensor,
+    p2: torch.Tensor,
+    t_steps: torch.Tensor,
+    dur_ticks: torch.Tensor,
+    is_dart: torch.Tensor,
+    dt_step: float,
+    has_next_flash: torch.Tensor | None = None,
+    next_stage_p: torch.Tensor | None = None,
+    lookahead_ticks: int = 16,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Evaluate 2nd-order Quadratic Bézier Dragonfly `(p*(t), v*(t), p_preview*(t))` on GPU."""
+    dur_f = torch.clamp(dur_ticks.float(), min=1.0)
+    s = torch.clamp(t_steps.float() / dur_f, 0.0, 1.0).unsqueeze(-1)
+    om = 1.0 - s
+    p_now = (om * om) * p0 + (2.0 * s * om) * p1 + (s * s) * p2
 
-    def __init__(self, morph: dict[str, Any], device: torch.device, buf_cap: int = 24576) -> None:
+    t_sec = (dur_f * dt_step).unsqueeze(-1)
+    v_curve = (2.0 / torch.clamp(t_sec, min=0.08)) * (om * (p1 - p0) + s * (p2 - p1))
+    moving_mask = (is_dart & (t_steps < dur_ticks)).unsqueeze(-1)
+    v_now = torch.where(moving_mask, v_curve, torch.zeros_like(v_curve))
+
+    s_la = torch.clamp((t_steps.float() + float(lookahead_ticks)) / dur_f, 0.0, 1.0).unsqueeze(-1)
+    om_la = 1.0 - s_la
+    p_la = (om_la * om_la) * p0 + (2.0 * s_la * om_la) * p1 + (s_la * s_la) * p2
+    if has_next_flash is not None and next_stage_p is not None:
+        p_preview = torch.where(has_next_flash.unsqueeze(-1), next_stage_p, p_la)
+    else:
+        p_preview = p_la
+    return p_now, v_now, p_preview
+
+
+def evaluate_bezier_dragonfly_cpu(
+    p0: np.ndarray,
+    p1: np.ndarray,
+    p2: np.ndarray,
+    t_steps: int,
+    dur_ticks: int,
+    is_dart: bool,
+    dt_step: float,
+    has_next_flash: bool = False,
+    next_stage_p: np.ndarray | None = None,
+    lookahead_ticks: int = 16,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Exact single-world CPU mirror of `evaluate_bezier_dragonfly_gpu`."""
+    dur_f = max(1.0, float(dur_ticks))
+    s = min(1.0, max(0.0, float(t_steps) / dur_f))
+    om = 1.0 - s
+    p_now = (om * om) * p0 + (2.0 * s * om) * p1 + (s * s) * p2
+
+    if is_dart and t_steps < dur_ticks:
+        t_sec = max(0.08, dur_f * dt_step)
+        v_now = (2.0 / t_sec) * (om * (p1 - p0) + s * (p2 - p1))
+    else:
+        v_now = np.zeros(3, dtype=np.float64)
+
+    s_la = min(1.0, max(0.0, float(t_steps + lookahead_ticks) / dur_f))
+    om_la = 1.0 - s_la
+    p_la = (om_la * om_la) * p0 + (2.0 * s_la * om_la) * p1 + (s_la * s_la) * p2
+    if has_next_flash and next_stage_p is not None:
+        p_preview = next_stage_p.copy()
+    else:
+        p_preview = p_la
+    return p_now, v_now, p_preview
+
+
+class AdaptiveTutorAI(nn.Module):
+    """Closed-Loop Reactive 'Dragonfly Judge' Tutor (`use_vel=True` in v6; `use_vel=False` legacy v4/v5)."""
+
+    def __init__(
+        self,
+        morph: dict[str, Any],
+        device: torch.device,
+        buf_cap: int = 24576,
+        use_vel: bool = False,
+    ) -> None:
         super().__init__()
         self.morph = morph
         self.device = device
         self.K = int(morph["K"])
         self.G = int(morph["G"])
         self.L = float(morph["L_span"])
-        # Judge input: posture(8) + one_hot(K) + r_local(3) + is_surf(1) + rel_goal(3) + d0_norm(1)
-        self.j_dim = 8 + self.K + 3 + 1 + 3 + 1
+        self.use_vel = bool(use_vel)
+        self.j_dim = (8 + self.K + 3 + 1 + 3 + 3 + 3 + 1 + 1 + 1) if self.use_vel else (8 + self.K + 3 + 1 + 3 + 1)
 
-        self.judge1 = _JudgeNet(self.j_dim).to(device)
-        self.judge2 = _JudgeNet(self.j_dim).to(device)
-        #Perturb judge2 slightly differently so initial epistemic disagreement is informative
+        self.judge1 = _JudgeNet(self.j_dim, dragonfly_prior=self.use_vel).to(device)
+        self.judge2 = _JudgeNet(self.j_dim, dragonfly_prior=self.use_vel).to(device)
         for p in self.judge2.parameters():
             if p.dim() >= 2:
                 nn.init.orthogonal_(p, gain=0.85)
@@ -537,7 +631,6 @@ class AdaptiveTutorAI(nn.Module):
             list(self.judge1.parameters()) + list(self.judge2.parameters()), lr=1e-3, weight_decay=1e-5
         )
 
-        # Rolling experience buffer of completed `(judge_feat, solved_bool, achieved_phi_norm)` attempts
         self.buf_cap = buf_cap
         self.buf_x = torch.zeros((buf_cap, self.j_dim), dtype=torch.float32, device=device)
         self.buf_solved = torch.zeros(buf_cap, dtype=torch.float32, device=device)
@@ -545,38 +638,70 @@ class AdaptiveTutorAI(nn.Module):
         self.buf_ptr = 0
         self.buf_size = 0
 
-        # Per-geom rolling competence EMA in `[0, 1]` for Weakest-Body-Part Adaptive Sampling
         self.geom_competence = torch.full((self.G,), 0.30, dtype=torch.float32, device=device)
         self.geom_trials = torch.zeros(self.G, dtype=torch.float32, device=device)
 
-        # Tutor v5 Dynamic Target-Competence ("Excitement") Annealing & Fixed 3D Reference Probe Grid
         self.cur_target_c = TUTOR_V5_BASE_C
         self.cur_unc_beta = 0.55
         self.c_grid_mean = 0.25
+        self.c_grid_static = 0.25
+        self.c_grid_dynamic = 0.10
         self.c_grid_fast = 0.25
         self.c_grid_slow = 0.25
         self.lp_global = 0.0
         self.naive_solves = 0
         self.naive_attempts = 0
+
+        self.max_solved_alpha = 0.38 * self.L
+        self.max_solved_dart_alpha = 0.38 * self.L
+        self.min_c_dwell = 0
+        self.z68_star = float(morph["z_floor"] + 0.18 * self.L)
+        self.v68_star = 0.05 * self.L
+
         self._init_reference_probe_grid()
 
-        # Track maximum solved target height `z*` & horizontal reach `||(dx, dy)||` genuinely achieved
         self.max_solved_z = float(morph["z_floor"] + 0.12)
         self.max_solved_xy = 0.10
         self.total_solved = 0
         self.total_attempts = 0
         self.last_bce_loss = 0.0
 
+    def _compose_dragonfly_jx_gpu(
+        self,
+        pt_head: torch.Tensor,
+        pt_rel_cur: torch.Tensor,
+        p0_rel: torch.Tensor,
+        p1_rel: torch.Tensor,
+        p2_rel: torch.Tensor,
+        t_sec: torch.Tensor,
+        is_dart: torch.Tensor,
+    ) -> torch.Tensor:
+        """Build `(..., 24 + K)` Dragonfly Judge features with `(d_chal_norm, spd_avg_norm)` at the tail."""
+        L = self.L
+        d0_v = (p0_rel - pt_rel_cur) / L
+        dp10 = (p1_rel - p0_rel) / L
+        dp20 = (p2_rel - p0_rel) / L
+        dp21 = (p2_rel - p1_rel) / L
+        arc_norm = torch.linalg.norm(dp10, dim=-1, keepdim=True) + torch.linalg.norm(dp21, dim=-1, keepdim=True)
+        d_chal = torch.linalg.norm(d0_v, dim=-1, keepdim=True) + arc_norm
+        t_safe = torch.clamp(t_sec, min=0.20)
+        spd_avg = torch.where(is_dart, arc_norm / t_safe, torch.zeros_like(arc_norm))
+        t_norm = torch.clamp(t_safe / 4.0, 0.0, 5.0)
+        return torch.cat([pt_head, d0_v, dp10, dp20, t_norm, d_chal, spd_avg], dim=-1)
+
     @torch.no_grad()
     def _init_reference_probe_grid(self) -> None:
-        """Build deterministic 270-probe (`G x 18`) 3D reference grid across ground..standing..(3L)^3 envelope.
-
-        Only build on GPU/training morph dicts (where tensor geom metadata is populated).
-        """
-        self.n_probes_per_geom = 18
+        """Build frozen 360-probe (`270` 3D static + `90` curved-dart speed) non-adaptive benchmark grid."""
+        self.n_static_per_geom = 18
+        self.n_dyn_per_geom = 6 if self.use_vel else 0
+        self.n_probes_per_geom = self.n_static_per_geom + self.n_dyn_per_geom
         if "geom_types" not in self.morph:
             self.probe_pt_tail: torch.Tensor | None = None
-            self.probe_rel: torch.Tensor | None = None
+            self.probe_p0_rel: torch.Tensor | None = None
+            self.probe_p1_rel: torch.Tensor | None = None
+            self.probe_p2_rel: torch.Tensor | None = None
+            self.probe_t_sec: torch.Tensor | None = None
+            self.probe_is_dart: torch.Tensor | None = None
             self.probe_r_loc: torch.Tensor | None = None
             self.probe_link_idx: torch.Tensor | None = None
             return
@@ -588,7 +713,6 @@ class AdaptiveTutorAI(nn.Module):
         p_mod = torch.arange(self.n_probes_per_geom, device=dev).repeat(self.G)
         is_surf = (p_mod % 2) == 1
 
-        # Save & restore RNG state so deterministic probe setup doesn't perturb training seed
         cpu_rng_st = torch.get_rng_state()
         cuda_rng_st = torch.cuda.get_rng_state(dev) if dev.type == "cuda" else None
         torch.manual_seed(202605)
@@ -599,27 +723,55 @@ class AdaptiveTutorAI(nn.Module):
         if cuda_rng_st is not None:
             torch.cuda.set_rng_state(cuda_rng_st, dev)
 
-        # 6 height levels x 3 radial distances = 18 standardized 3D probes per geom
         h_fracs = torch.tensor([0.08, 0.28, 0.52, 0.78, 0.98, 1.25], device=dev)
         r_fracs = torch.tensor([0.10, 0.50, 1.05], device=dev)
-        h_sel = h_fracs[(p_mod // 3) % 6] * L
-        r_sel = r_fracs[p_mod % 3] * L
-        ang_sel = (p_mod.float() * 2.399963)  # golden-angle azimuth spread
+        st_idx = torch.clamp(p_mod, max=17)
+        h_sel = h_fracs[(st_idx // 3) % 6] * L
+        r_sel = r_fracs[st_idx % 3] * L
+        ang_sel = p_mod.float() * 2.399963
         z_sel = torch.maximum(min_z + 0.02, h_sel)
-        rel_goal = torch.stack([r_sel * torch.cos(ang_sel), r_sel * torch.sin(ang_sel), z_sel], dim=-1)
+        p_static = torch.stack([r_sel * torch.cos(ang_sel), r_sel * torch.sin(ang_sel), z_sel], dim=-1)
+
+        if self.use_vel:
+            dyn_k = torch.clamp(p_mod - 18, min=0, max=5)
+            is_dart = p_mod >= 18
+            dyn_h = torch.tensor([0.24, 0.78], device=dev)[dyn_k // 3] * L
+            dyn_spd = torch.tensor([0.08, 0.26, 0.62], device=dev)[dyn_k % 3] * L
+            t_dart = 2.0
+            dist_d = dyn_spd * t_dart
+            z_d = torch.maximum(min_z + 0.03, dyn_h)
+            ca, sa = torch.cos(ang_sel), torch.sin(ang_sel)
+            p0_d = torch.stack([0.16 * dist_d * ca, 0.16 * dist_d * sa, z_d], dim=-1)
+            p1_d = torch.stack([0.58 * dist_d * ca - 0.25 * dist_d * sa, 0.58 * dist_d * sa + 0.25 * dist_d * ca, z_d + 0.04 * L], dim=-1)
+            p2_d = torch.stack([dist_d * ca, dist_d * sa, z_d], dim=-1)
+
+            p0_rel = torch.where(is_dart.unsqueeze(-1), p0_d, p_static)
+            p1_rel = torch.where(is_dart.unsqueeze(-1), p1_d, p_static)
+            p2_rel = torch.where(is_dart.unsqueeze(-1), p2_d, p_static)
+            t_sec = torch.where(is_dart, torch.full_like(z_sel, t_dart), torch.full_like(z_sel, 8.0))
+        else:
+            is_dart = torch.zeros(P_tot, dtype=torch.bool, device=dev)
+            p0_rel, p1_rel, p2_rel = p_static, p_static, p_static
+            t_sec = torch.full((P_tot,), 8.0, dtype=torch.float32, device=dev)
+
         if self.morph["arena_bound"] < 1e5:
             ab = float(self.morph["arena_bound"])
-            rel_goal[:, 0:2] = torch.clamp(rel_goal[:, 0:2], -ab, ab)
+            for pr in (p0_rel, p1_rel, p2_rel):
+                pr[:, 0:2] = torch.clamp(pr[:, 0:2], -ab, ab)
 
         oh_k = F.one_hot(link_idx, num_classes=self.K).float()
-        self.probe_link_idx = link_idx                              # (P_tot,)
-        self.probe_r_loc = r_loc                                    # (P_tot, 3)
-        self.probe_rel = rel_goal                                   # (P_tot, 3)
-        self.probe_pt_tail = torch.cat([oh_k, r_loc / L, is_surf.float().unsqueeze(-1)], dim=-1)  # (P_tot, K+4)
+        self.probe_link_idx = link_idx
+        self.probe_r_loc = r_loc
+        self.probe_p0_rel = p0_rel
+        self.probe_p1_rel = p1_rel
+        self.probe_p2_rel = p2_rel
+        self.probe_t_sec = t_sec
+        self.probe_is_dart = is_dart
+        self.probe_pt_tail = torch.cat([oh_k, r_loc / L, is_surf.float().unsqueeze(-1)], dim=-1)
 
     @torch.no_grad()
     def evaluate_reference_grid(self, env: UniversalMjWarpEnv, fatigue: torch.Tensor, upd: int) -> None:
-        """Evaluate unbiased per-geom competence on the fixed 3D reference grid & anneal `cur_target_c`!"""
+        """Evaluate frozen 360-probe non-adaptive grid + bisect `z68*` (m) & `v68*` (m/s) frontier rulers!"""
         if self.probe_pt_tail is None:
             return
         dev = self.device
@@ -630,36 +782,88 @@ class AdaptiveTutorAI(nn.Module):
         wids = torch.arange(0, n_sample_w * stride, stride, device=dev)[:n_sample_w]
         W = int(wids.numel())
 
-        post_8 = self.build_posture_summary_gpu(env, wids, fatigue)  # (W, 8)
+        post_8 = self.build_posture_summary_gpu(env, wids, fatigue)
         root_p = env.xpos[wids, env._root_body_id]
         root_q = env.xquat[wids, env._root_body_id]
         b_xpos = env.xpos[wids][:, self.morph["robot_bids"]]
         b_xquat = env.xquat[wids][:, self.morph["robot_bids"]]
 
-        # Active point positions `(W, P_tot, 3)` and world probe targets `(W, P_tot, 3)`
-        bx_sel = b_xpos[:, self.probe_link_idx]    # (W, P_tot, 3)
-        bq_sel = b_xquat[:, self.probe_link_idx]   # (W, P_tot, 4)
+        bx_sel = b_xpos[:, self.probe_link_idx]
+        bq_sel = b_xquat[:, self.probe_link_idx]
         x_pts = bx_sel + quat_rotate_gpu(bq_sel, self.probe_r_loc.unsqueeze(0).expand(W, P_tot, 3))
-        p_worlds = rel_goal_to_world_gpu(
-            root_p, root_q, self.probe_rel.unsqueeze(0).expand(W, P_tot, 3), self.morph["arena_bound"]
-        )
-        d0_norm = torch.linalg.norm(p_worlds - x_pts, dim=-1, keepdim=True) / L  # (W, P_tot, 1)
 
-        jx = torch.cat(
-            [
-                post_8.unsqueeze(1).expand(W, P_tot, 8),
-                self.probe_pt_tail.unsqueeze(0).expand(W, P_tot, self.K + 4),
-                (self.probe_rel / L).unsqueeze(0).expand(W, P_tot, 3),
-                d0_norm,
-            ],
+        cos_p, sin_p = compute_horizontal_heading_gpu(root_q)
+        wx_r = x_pts[:, :, 0] - root_p[:, 0:1]
+        wy_r = x_pts[:, :, 1] - root_p[:, 1:2]
+        pt_rel = torch.stack(
+            [cos_p.unsqueeze(1) * wx_r + sin_p.unsqueeze(1) * wy_r, -sin_p.unsqueeze(1) * wx_r + cos_p.unsqueeze(1) * wy_r, x_pts[:, :, 2]],
             dim=-1,
-        ).reshape(W * P_tot, self.j_dim)
+        )
+        head_exp = torch.cat(
+            [post_8.unsqueeze(1).expand(W, P_tot, 8), self.probe_pt_tail.unsqueeze(0).expand(W, P_tot, self.K + 4)],
+            dim=-1,
+        )
+        if self.use_vel:
+            jx = self._compose_dragonfly_jx_gpu(
+                head_exp,
+                pt_rel,
+                self.probe_p0_rel.unsqueeze(0).expand(W, P_tot, 3),
+                self.probe_p1_rel.unsqueeze(0).expand(W, P_tot, 3),
+                self.probe_p2_rel.unsqueeze(0).expand(W, P_tot, 3),
+                self.probe_t_sec.view(1, P_tot, 1).expand(W, P_tot, 1),
+                self.probe_is_dart.view(1, P_tot, 1).expand(W, P_tot, 1),
+            ).reshape(W * P_tot, self.j_dim)
+        else:
+            p_worlds = rel_goal_to_world_gpu(root_p, root_q, self.probe_p0_rel.unsqueeze(0).expand(W, P_tot, 3), self.morph["arena_bound"])
+            d0_norm = torch.linalg.norm(p_worlds - x_pts, dim=-1, keepdim=True) / L
+            jx = torch.cat([head_exp, (self.probe_p0_rel / L).unsqueeze(0).expand(W, P_tot, 3), d0_norm], dim=-1).reshape(W * P_tot, self.j_dim)
 
         l1, _ = self.judge1(jx)
         l2, _ = self.judge2(jx)
         c_pred = (0.5 * (torch.sigmoid(l1) + torch.sigmoid(l2))).view(W, self.G, self.n_probes_per_geom)
-        geom_grid_c = c_pred.mean(dim=(0, 2))  # (G,)
+        geom_grid_c = c_pred.mean(dim=(0, 2))
         self.geom_competence.copy_(torch.clamp(0.75 * self.geom_competence + 0.25 * geom_grid_c, 0.02, 0.98))
+
+        if self.use_vel:
+            self.c_grid_static = float(c_pred[:, :, :18].mean().item())
+            self.c_grid_dynamic = float(c_pred[:, :, 18:].mean().item())
+            top_g = int(self.morph["top_geom_idx"])
+            top_li = int(self.morph["geom_link_idx_np"][top_g])
+            oh_top = F.one_hot(torch.full((W,), top_li, device=dev), num_classes=self.K).float()
+            head_top = torch.cat([post_8, oh_top, torch.zeros((W, 3), device=dev), torch.ones((W, 1), device=dev)], dim=-1)
+            pt_top_rel = torch.stack([torch.zeros(W, device=dev), torch.zeros(W, device=dev), env.xpos[wids, env._top_body_id, 2]], dim=-1)
+
+            zlo = torch.full((W, 1), float(self.morph["z_floor"]) + 0.08, device=dev)
+            zhi = torch.full((W, 1), max(1.8 * L, 2.2 * self.max_solved_z), device=dev)
+            for _ in range(7):
+                zmid = 0.5 * (zlo + zhi)
+                pz = torch.cat([torch.zeros((W, 2), device=dev), zmid], dim=-1)
+                jxz = self._compose_dragonfly_jx_gpu(
+                    head_top, pt_top_rel, pz, pz, pz,
+                    torch.full((W, 1), 10.0, device=dev), torch.zeros((W, 1), dtype=torch.bool, device=dev),
+                )
+                pm_z = 0.5 * (torch.sigmoid(self.judge1(jxz)[0]) + torch.sigmoid(self.judge2(jxz)[0])).unsqueeze(-1)
+                zlo = torch.where(pm_z > 0.68, zmid, zlo)
+                zhi = torch.where(pm_z > 0.68, zhi, zmid)
+            self.z68_star = float((0.5 * (zlo + zhi)).mean().item())
+
+            vlo = torch.zeros((W, 1), device=dev)
+            vhi = torch.full((W, 1), max(1.8 * L, 2.5 * self.max_solved_dart_alpha / 1.8), device=dev)
+            t_ref = torch.full((W, 1), 1.8, device=dev)
+            z_cur_w = torch.clamp(pt_top_rel[:, 2:3], min=float(self.morph["z_floor"]) + 0.14)
+            for _ in range(7):
+                vmid = 0.5 * (vlo + vhi)
+                dist_v = vmid * 1.8
+                pv0 = torch.cat([0.18 * dist_v, torch.zeros((W, 1), device=dev), z_cur_w], dim=-1)
+                pv1 = torch.cat([0.60 * dist_v, 0.22 * dist_v, z_cur_w], dim=-1)
+                pv2 = torch.cat([dist_v, torch.zeros((W, 1), device=dev), z_cur_w], dim=-1)
+                jxv = self._compose_dragonfly_jx_gpu(
+                    head_top, pt_top_rel, pv0, pv1, pv2, t_ref, torch.ones((W, 1), dtype=torch.bool, device=dev),
+                )
+                pm_v = 0.5 * (torch.sigmoid(self.judge1(jxv)[0]) + torch.sigmoid(self.judge2(jxv)[0])).unsqueeze(-1)
+                vlo = torch.where(pm_v > 0.68, vmid, vlo)
+                vhi = torch.where(pm_v > 0.68, vhi, vmid)
+            self.v68_star = float((0.5 * (vlo + vhi)).mean().item())
 
         grid_all = float(geom_grid_c.mean().item())
         if upd <= 25:
@@ -673,15 +877,79 @@ class AdaptiveTutorAI(nn.Module):
             self.c_grid_slow = 0.95 * self.c_grid_slow + 0.05 * grid_all
             self.lp_global = max(0.0, self.c_grid_fast - self.c_grid_slow)
 
-            # Dynamic Target-Competence ("Excitement") Annealing:
-            # When fixed-grid learning progress stalls (< 0.0025), dial target competence down toward 0.28
-            # and boost epistemic uncertainty seeking to bridge contact-mode cliffs (e.g. kneeling -> standing)!
             if upd >= 60 and self.lp_global < 0.0025:
                 self.cur_target_c = max(TUTOR_V5_MIN_C, self.cur_target_c - 0.025)
                 self.cur_unc_beta = min(1.15, self.cur_unc_beta + 0.06)
+                if self.cur_target_c <= TUTOR_V5_MIN_C + 1e-3:
+                    self.min_c_dwell += 1
+                    if self.min_c_dwell >= 3:
+                        # Cyclic Excitement -> Consolidation Rebound so Tutor never pins permanently at 28%!
+                        self.cur_target_c = TUTOR_V5_BASE_C
+                        self.cur_unc_beta = 0.60
+                        self.min_c_dwell = 0
             elif self.lp_global >= 0.0040:
                 self.cur_target_c = min(TUTOR_V5_BASE_C, self.cur_target_c + 0.020)
                 self.cur_unc_beta = max(0.55, self.cur_unc_beta - 0.05)
+                self.min_c_dwell = 0
+
+    @torch.no_grad()
+    def predict_geom_affordance_from_slices_gpu(
+        self,
+        post_8: torch.Tensor,
+        root_p: torch.Tensor,
+        root_q: torch.Tensor,
+        b_xpos: torch.Tensor,
+        b_xquat: torch.Tensor,
+    ) -> torch.Tensor:
+        """Fast `(W, G)` Tutor 3D Affordance Profile across 6 standardized probes/geom (`< 0.15 ms` on GPU)."""
+        W = post_8.shape[0]
+        if self.probe_pt_tail is None:
+            return self.geom_competence.unsqueeze(0).expand(W, self.G)
+        dev = self.device
+        L = self.L
+        stride_p = max(1, self.n_probes_per_geom // 6)
+        sub_idx = torch.arange(0, self.G * self.n_probes_per_geom, stride_p, device=dev)[: self.G * 6]
+        Ps = int(sub_idx.numel())
+        li_s = self.probe_link_idx[sub_idx]
+        rl_s = self.probe_r_loc[sub_idx]
+        p0_s = self.probe_p0_rel[sub_idx]
+        p1_s = self.probe_p1_rel[sub_idx]
+        p2_s = self.probe_p2_rel[sub_idx]
+        ts_s = self.probe_t_sec[sub_idx]
+        dt_s = self.probe_is_dart[sub_idx]
+        tail_s = self.probe_pt_tail[sub_idx]
+
+        bx_sel = b_xpos[:, li_s]
+        bq_sel = b_xquat[:, li_s]
+        x_pts = bx_sel + quat_rotate_gpu(bq_sel, rl_s.unsqueeze(0).expand(W, Ps, 3))
+        head_exp = torch.cat([post_8.unsqueeze(1).expand(W, Ps, 8), tail_s.unsqueeze(0).expand(W, Ps, self.K + 4)], dim=-1)
+
+        if self.use_vel:
+            cos_p, sin_p = compute_horizontal_heading_gpu(root_q)
+            wx_r = x_pts[:, :, 0] - root_p[:, 0:1]
+            wy_r = x_pts[:, :, 1] - root_p[:, 1:2]
+            pt_rel = torch.stack(
+                [cos_p.unsqueeze(1) * wx_r + sin_p.unsqueeze(1) * wy_r, -sin_p.unsqueeze(1) * wx_r + cos_p.unsqueeze(1) * wy_r, x_pts[:, :, 2]],
+                dim=-1,
+            )
+            jx = self._compose_dragonfly_jx_gpu(
+                head_exp,
+                pt_rel,
+                p0_s.unsqueeze(0).expand(W, Ps, 3),
+                p1_s.unsqueeze(0).expand(W, Ps, 3),
+                p2_s.unsqueeze(0).expand(W, Ps, 3),
+                ts_s.view(1, Ps, 1).expand(W, Ps, 1),
+                dt_s.view(1, Ps, 1).expand(W, Ps, 1),
+            ).reshape(W * Ps, self.j_dim)
+        else:
+            p_worlds = rel_goal_to_world_gpu(root_p, root_q, p0_s.unsqueeze(0).expand(W, Ps, 3), self.morph["arena_bound"])
+            d0_norm = torch.linalg.norm(p_worlds - x_pts, dim=-1, keepdim=True) / L
+            jx = torch.cat([head_exp, (p0_s / L).unsqueeze(0).expand(W, Ps, 3), d0_norm], dim=-1).reshape(W * Ps, self.j_dim)
+
+        l1, _ = self.judge1(jx)
+        l2, _ = self.judge2(jx)
+        c_pred = (0.5 * (torch.sigmoid(l1) + torch.sigmoid(l2))).view(W, self.G, Ps // self.G)
+        return c_pred.mean(dim=-1)
 
     def build_posture_summary_gpu(
         self,
@@ -735,11 +1003,22 @@ class AdaptiveTutorAI(nn.Module):
     def geom_sampling_probs(self) -> torch.Tensor:
         """Adaptive Weakest-Point Geom Distribution (`30%` Volume+Area floor + `70%` inverse competence)."""
         weakness = torch.clamp(1.0 - self.geom_competence, min=0.05).pow(1.5)
-        # Weight weakness by sqrt(base_prior) so tiny & large geoms balance without neglecting weak spots
         w_adapt = weakness * torch.sqrt(self.morph["geom_base_prior"] + 0.02)
         w_adapt = w_adapt / torch.clamp(w_adapt.sum(), min=1e-8)
         probs = 0.30 * self.morph["geom_base_prior"] + 0.70 * w_adapt
         return probs / probs.sum()
+
+    def _clamp_bezier_rel_gpu(self, p_rel: torch.Tensor, min_z_exp: torch.Tensor, z_ceil: float) -> torch.Tensor:
+        """Reflect underground rays cleanly above `min_z` and respect finite playpen bounds (if any)."""
+        z = p_rel[..., 2]
+        under = z < min_z_exp
+        z_clean = torch.where(under, min_z_exp + 0.5 * (min_z_exp - z), z)
+        z_clean = torch.maximum(min_z_exp, torch.clamp(z_clean, max=z_ceil))
+        xy = p_rel[..., 0:2]
+        if self.morph["arena_bound"] < 1e5:
+            ab = float(self.morph["arena_bound"])
+            xy = torch.clamp(xy, -ab, ab)
+        return torch.cat([xy, z_clean.unsqueeze(-1)], dim=-1)
 
     @torch.no_grad()
     def assign_goals_for_worlds(
@@ -751,31 +1030,60 @@ class AdaptiveTutorAI(nn.Module):
         w_link_idx: torch.Tensor,
         w_r_local: torch.Tensor,
         w_is_surf: torch.Tensor,
-        w_target_world: torch.Tensor,
+        w_bez_p0: torch.Tensor,
+        w_bez_p1: torch.Tensor,
+        w_bez_p2: torch.Tensor,
+        w_is_dart: torch.Tensor,
         w_goal_dur: torch.Tensor,
         w_pred_succ: torch.Tensor,
         w_judge_x0: torch.Tensor,
+        w_alpha_bout: torch.Tensor,
         w_is_naive: torch.Tensor | None = None,
+        w_min_z: torch.Tensor | None = None,
+        w_rel_p0_start: torch.Tensor | None = None,
+        w_rel_p1_start: torch.Tensor | None = None,
+        w_rel_p2_start: torch.Tensor | None = None,
+        w_has_next_flash: torch.Tensor | None = None,
+        w_next_geom_idx: torch.Tensor | None = None,
+        w_next_link_idx: torch.Tensor | None = None,
+        w_next_r_local: torch.Tensor | None = None,
+        w_next_is_surf: torch.Tensor | None = None,
+        w_next_target_world: torch.Tensor | None = None,
+        just_caught_mask: torch.Tensor | None = None,
+        w_chain_streak: torch.Tensor | None = None,
+        graph: AffordanceTransitionGraph | None = None,
+        w_cur_node: torch.Tensor | None = None,
+        rng_cpu: np.random.Generator | None = None,
     ) -> None:
-        """Tutor AI (85%) + Tutor-Independent Naive `(3L)^3` Explorer (15%) goal assignment."""
+        """Closed-Loop Reactive Dragonfly Judge: 1D Judge Bisection (`J = c*`) over Perches, Curved Darts, & Blinks!"""
         M = int(wids.numel())
         if M == 0:
             return
         dev = self.device
         L = self.L
+        dt_step = float(env.model.opt.timestep * env.frame_skip)
 
-        # 0. Draw `15%` Tutor-Independent Naive `(3L)^3` Explorer worlds vs `85%` Adaptive Tutor worlds
-        is_naive = torch.rand(M, device=dev) < NAIVE_SAMPLER_PROB
+        if just_caught_mask is not None and w_chain_streak is not None:
+            can_chain = just_caught_mask & (w_chain_streak[wids] < 4) & (torch.rand(M, device=dev) < 0.55)
+            w_chain_streak[wids] = torch.where(can_chain, w_chain_streak[wids] + 1, torch.zeros_like(w_chain_streak[wids]))
+        else:
+            can_chain = torch.zeros(M, dtype=torch.bool, device=dev)
 
-        # 1. Sample physical collision geom: Weakest-Point Adaptive for Tutor (85%), Uniform 1/G for Naive (15%)
+        is_naive = (~can_chain) & (torch.rand(M, device=dev) < NAIVE_SAMPLER_PROB)
+
         g_probs = self.geom_sampling_probs()
         g_tutor = torch.multinomial(g_probs, M, replacement=True)
         g_naive = torch.randint(0, self.G, (M,), device=dev)
-        g_idx = torch.where(is_naive, g_naive, g_tutor)
-        is_surf = torch.rand(M, device=dev) < 0.50
-        link_idx, r_loc, min_z = sample_continuous_geom_points_gpu(self.morph, g_idx, is_surf)
+        g_new = torch.where(is_naive, g_naive, g_tutor)
+        surf_new = torch.rand(M, device=dev) < 0.50
+        li_new, rl_new, mz_new = sample_continuous_geom_points_gpu(self.morph, g_new, surf_new)
 
-        # Current 3D world position of each world's newly chosen continuous body point
+        g_idx = torch.where(can_chain, w_geom_idx[wids], g_new)
+        link_idx = torch.where(can_chain, w_link_idx[wids], li_new)
+        is_surf = torch.where(can_chain, w_is_surf[wids], surf_new)
+        r_loc = torch.where(can_chain.unsqueeze(-1), w_r_local[wids], rl_new)
+        min_z = torch.where(can_chain, w_min_z[wids] if w_min_z is not None else mz_new, mz_new)
+
         b_xpos = env.xpos[wids][:, self.morph["robot_bids"]]
         b_xquat = env.xquat[wids][:, self.morph["robot_bids"]]
         ar_m = torch.arange(M, device=dev)
@@ -788,99 +1096,269 @@ class AdaptiveTutorAI(nn.Module):
         wy_rel = x_pt_cur[:, 1] - root_p[:, 1]
         dx_cur = cos_p * wx_rel + sin_p * wy_rel
         dy_cur = -sin_p * wx_rel + cos_p * wy_rel
-        pt_rel_cur = torch.stack([dx_cur, dy_cur, x_pt_cur[:, 2]], dim=-1)  # (M, 3)
+        pt_rel_cur = torch.stack([dx_cur, dy_cur, x_pt_cur[:, 2]], dim=-1)
 
-        # 2A. Propose `C = 32` Multi-Scale 3D Candidate Targets per world for Tutor:
-        #     - 12 local `[0.05L .. 0.28L]` around current point
-        #     - 12 medium `[0.25L .. 0.80L]` (climbing & striding)
-        #     -  8 full `(3L)^3` global envelope `[-1.48L .. +1.48L]^2 x [min_z .. 1.48L]`
-        C = 32
-        dirs = torch.randn((M, 24, 3), device=dev)
-        dirs = dirs / torch.clamp(torch.linalg.norm(dirs, dim=-1, keepdim=True), min=1e-6)
-        r_loc12 = (0.05 + 0.23 * torch.rand((M, 12), device=dev)) * L
-        r_med12 = (0.25 + 0.55 * torch.rand((M, 12), device=dev)) * L
-        r_24 = torch.cat([r_loc12, r_med12], dim=1)
-        cand_24 = pt_rel_cur.unsqueeze(1) + r_24.unsqueeze(-1) * dirs
+        D = 16
+        e_perch = F.normalize(torch.randn((M, 8, 3), device=dev), dim=-1, eps=1e-6)
+        e_perch[:, 6:8, 2] = e_perch[:, 6:8, 2].abs() + 0.55
+        e_perch = F.normalize(e_perch, dim=-1, eps=1e-6)
 
-        gx_8 = (2.0 * torch.rand((M, 8), device=dev) - 1.0) * (1.48 * L)
-        gy_8 = (2.0 * torch.rand((M, 8), device=dev) - 1.0) * (1.48 * L)
-        gz_8 = min_z.unsqueeze(1) + (1.48 * L - min_z.unsqueeze(1)) * torch.rand((M, 8), device=dev)
-        cand_8 = torch.stack([gx_8, gy_8, gz_8], dim=-1)
+        e_end = torch.randn((M, 8, 3), device=dev)
+        e_end[:, :6, 2] *= 0.28
+        e_end[:, 6:8, 2] = e_end[:, 6:8, 2].abs() + 0.65
+        e_end = F.normalize(e_end, dim=-1, eps=1e-6)
 
-        cands_rel = torch.cat([cand_24, cand_8], dim=1)  # (M, 32, 3)
+        rand_orth = torch.randn((M, 8, 3), device=dev)
+        proj_dot = (rand_orth * e_end).sum(dim=-1, keepdim=True)
+        e_perp = F.normalize(rand_orth - proj_dot * e_end, dim=-1, eps=1e-6)
+
+        kappa = (2.0 * torch.rand((M, 8, 1), device=dev) - 1.0) * 0.55
+        up_arch = torch.zeros((M, 8, 3), device=dev)
+        up_arch[:, 6:8, 2] = 0.35
+        eta = 0.25 + 0.60 * torch.rand((M, 8, 1), device=dev)
+
+        raw_d0 = 0.22 * e_end
+        raw_d1 = (0.22 + 0.78 * eta) * e_end + kappa * e_perp + up_arch
+        raw_d2 = e_end
+        ray_len = (
+            torch.linalg.norm(raw_d0, dim=-1, keepdim=True)
+            + torch.linalg.norm(raw_d1 - raw_d0, dim=-1, keepdim=True)
+            + torch.linalg.norm(raw_d2 - raw_d1, dim=-1, keepdim=True)
+        ).clamp(min=1e-5)
+        dart_d0 = raw_d0 / ray_len
+        dart_d1 = raw_d1 / ray_len
+        dart_d2 = raw_d2 / ray_len
+
+        u_d0 = torch.cat([e_perch, dart_d0], dim=1)
+        u_d1 = torch.cat([e_perch, dart_d1], dim=1)
+        u_d2 = torch.cat([e_perch, dart_d2], dim=1)
+
+        ray_is_dart = torch.zeros((M, D), dtype=torch.bool, device=dev)
+        ray_is_dart[:, 8:] = True
+        dart_ticks = torch.randint(40, 73, (M, 8), device=dev)
+        perch_ticks_init = torch.full((M, 8), 220, dtype=torch.long, device=dev)
+        ray_ticks = torch.cat([perch_ticks_init, dart_ticks], dim=1)
+        ray_t_sec = (ray_ticks.float() * dt_step).unsqueeze(-1)
+
+        alpha_min = 0.055 * L
+        perch_cap = 1.45 * L
+        dart_cap = max(0.65 * L, 2.25 * self.max_solved_dart_alpha)
+        z_ceil = max(1.50 * L, float(self.morph["z_floor"]) + 1.35 * self.max_solved_z)
+
+        post_8 = self.build_posture_summary_gpu(env, wids, fatigue)
+        oh_k = F.one_hot(link_idx, num_classes=self.K).float()
+        pt_head = torch.cat([post_8, oh_k, r_loc / L, is_surf.float().unsqueeze(-1)], dim=-1)
+        pt_head_exp = pt_head.unsqueeze(1).expand(M, D, pt_head.shape[-1])
+        pt_rel_exp = pt_rel_cur.unsqueeze(1).expand(M, D, 3)
         mz_exp = min_z.unsqueeze(1)
-        under = cands_rel[:, :, 2] < mz_exp
-        cands_rel[:, :, 2] = torch.where(under, mz_exp + (mz_exp - cands_rel[:, :, 2]), cands_rel[:, :, 2])
-        cands_rel[:, :, 2] = torch.clamp(cands_rel[:, :, 2], max=1.50 * L)
-        cands_rel[:, :, 0:2] = torch.clamp(cands_rel[:, :, 0:2], -1.50 * L, 1.50 * L)
 
-        # 2B. Pure Naive `(3L)^3` Uniform Box Sample (`[-1.5L, +1.5L]^2 x [min_z, 1.5L]`) placed in slot 0 for `is_naive`!
-        naive_rel = torch.stack(
-            [
-                (2.0 * torch.rand(M, device=dev) - 1.0) * (1.50 * L),
-                (2.0 * torch.rand(M, device=dev) - 1.0) * (1.50 * L),
-                min_z + (1.50 * L - min_z) * torch.rand(M, device=dev),
-            ],
-            dim=-1,
+        ray_cap_t = torch.where(
+            ray_is_dart.unsqueeze(-1),
+            torch.full((M, D, 1), dart_cap, dtype=torch.float32, device=dev),
+            torch.full((M, D, 1), perch_cap, dtype=torch.float32, device=dev),
         )
-        cands_rel[:, 0, :] = torch.where(is_naive.unsqueeze(-1), naive_rel, cands_rel[:, 0, :])
+        log_lo = torch.full((M, D, 1), math.log(max(alpha_min, 1e-4)), dtype=torch.float32, device=dev)
+        log_hi = torch.log(torch.clamp(ray_cap_t, min=alpha_min * 1.05))
+        target_c = float(self.cur_target_c)
 
-        cands_world = rel_goal_to_world_gpu(root_p, root_q, cands_rel, self.morph["arena_bound"])  # (M, 32, 3)
-        d0_cands = torch.linalg.norm(cands_world - x_pt_cur.unsqueeze(1), dim=-1) / L  # (M, 32)
+        for _ in range(8):
+            log_mid = 0.5 * (log_lo + log_hi)
+            mid = torch.exp(log_mid)
+            p0_m = self._clamp_bezier_rel_gpu(pt_rel_exp + mid * u_d0, mz_exp, z_ceil)
+            p1_m = self._clamp_bezier_rel_gpu(pt_rel_exp + mid * u_d1, mz_exp, z_ceil)
+            p2_m = self._clamp_bezier_rel_gpu(pt_rel_exp + mid * u_d2, mz_exp, z_ceil)
+            perch_sec_m = torch.clamp(4.8 + (mid / max(perch_cap, 1e-4)) * 11.5, 4.8, 18.0)
+            t_sec_m = torch.where(ray_is_dart.unsqueeze(-1), ray_t_sec, perch_sec_m)
+            jx_m = self._compose_dragonfly_jx_gpu(
+                pt_head_exp, pt_rel_exp, p0_m, p1_m, p2_m, t_sec_m, ray_is_dart.unsqueeze(-1)
+            ).reshape(M * D, self.j_dim)
+            l1_m, _ = self.judge1(jx_m)
+            l2_m, _ = self.judge2(jx_m)
+            pm = (0.5 * (torch.sigmoid(l1_m) + torch.sigmoid(l2_m))).view(M, D, 1)
+            too_easy = pm > target_c
+            log_lo = torch.where(too_easy, log_mid, log_lo)
+            log_hi = torch.where(too_easy, log_hi, log_mid)
 
-        # 3. Evaluate all `M x 32` candidates through Continuous-Precision Ensemble Judge `(J_1, J_2)`
-        post_8 = self.build_posture_summary_gpu(env, wids, fatigue)  # (M, 8)
-        oh_k = F.one_hot(link_idx, num_classes=self.K).float()       # (M, K)
-        pt_head = torch.cat([post_8, oh_k, r_loc / L, is_surf.float().unsqueeze(-1)], dim=-1)  # (M, 12+K)
-        pt_head_exp = pt_head.unsqueeze(1).expand(M, C, pt_head.shape[-1])
-        jx = torch.cat([pt_head_exp, cands_rel / L, d0_cands.unsqueeze(-1)], dim=-1).reshape(M * C, self.j_dim)
+        alpha_star = torch.exp(0.5 * (log_lo + log_hi))
+        alpha_cap = max(perch_cap, dart_cap)
 
-        l1, _ = self.judge1(jx)
-        l2, _ = self.judge2(jx)
-        p1 = torch.sigmoid(l1).view(M, C)
-        p2 = torch.sigmoid(l2).view(M, C)
-        p_mean = 0.5 * (p1 + p2)
-        p_unc = (p1 - p2).abs()
+        naive_is_dart = torch.rand(M, device=dev) < 0.50
+        naive_cap_t = torch.where(
+            naive_is_dart.unsqueeze(-1),
+            torch.full((M, 1), max(1.35 * L, 2.25 * self.max_solved_dart_alpha), device=dev),
+            torch.full((M, 1), 1.45 * L, device=dev),
+        )
+        naive_alpha = alpha_min + (naive_cap_t - alpha_min) * torch.rand((M, 1), device=dev)
+        alpha_star[:, 0, :] = torch.where(is_naive.unsqueeze(-1), naive_alpha, alpha_star[:, 0, :])
+        u_d0[:, 0, :] = torch.where(is_naive.unsqueeze(-1) & naive_is_dart.unsqueeze(-1), u_d0[:, 8, :], u_d0[:, 0, :])
+        u_d1[:, 0, :] = torch.where(is_naive.unsqueeze(-1) & naive_is_dart.unsqueeze(-1), u_d1[:, 8, :], u_d1[:, 0, :])
+        u_d2[:, 0, :] = torch.where(is_naive.unsqueeze(-1) & naive_is_dart.unsqueeze(-1), u_d2[:, 8, :], u_d2[:, 0, :])
+        ray_is_dart[:, 0] = torch.where(is_naive, naive_is_dart, ray_is_dart[:, 0])
+        ray_ticks[:, 0] = torch.where(is_naive & naive_is_dart, ray_ticks[:, 8], ray_ticks[:, 0])
+        ray_t_sec[:, 0, 0] = ray_ticks[:, 0].float() * dt_step
 
-        # 4. Pedagogical Utility Selection for Tutor (85%), using Dynamic Excitement Target `self.cur_target_c`!
+        p0_all = self._clamp_bezier_rel_gpu(pt_rel_exp + alpha_star * u_d0, mz_exp, z_ceil)
+        p1_all = self._clamp_bezier_rel_gpu(pt_rel_exp + alpha_star * u_d1, mz_exp, z_ceil)
+        p2_all = self._clamp_bezier_rel_gpu(pt_rel_exp + alpha_star * u_d2, mz_exp, z_ceil)
+
+        jx_pre = self._compose_dragonfly_jx_gpu(
+            pt_head_exp, pt_rel_exp, p0_all, p1_all, p2_all, ray_t_sec, ray_is_dart.unsqueeze(-1)
+        ).reshape(M * D, self.j_dim)
+        l1_f, _ = self.judge1(jx_pre)
+        l2_f, _ = self.judge2(jx_pre)
+        p1_f = torch.sigmoid(l1_f).view(M, D)
+        p2_f = torch.sigmoid(l2_f).view(M, D)
+        p_mean = 0.5 * (p1_f + p2_f)
+        p_unc = (p1_f - p2_f).abs()
+
+        perch_dur_f = (T_MIN_TICKS + torch.clamp(1.0 - p_mean, 0.0, 1.0) * float(T_MAX_TICKS - T_MIN_TICKS)).long()
+        final_ticks = torch.where(ray_is_dart, ray_ticks, perch_dur_f)
+        final_t_sec = (final_ticks.float() * dt_step).unsqueeze(-1)
+        jx_all = self._compose_dragonfly_jx_gpu(
+            pt_head_exp, pt_rel_exp, p0_all, p1_all, p2_all, final_t_sec, ray_is_dart.unsqueeze(-1)
+        ).view(M, D, self.j_dim)
+
+        a_norm = alpha_star.squeeze(-1) / max(alpha_cap, 1e-4)
         zpd_u = (
-            torch.exp(-0.5 * ((p_mean - self.cur_target_c) / TUTOR_SUCC_SIGMA).pow(2))
+            torch.exp(-0.5 * ((p_mean - target_c) / TUTOR_SUCC_SIGMA).pow(2))
             + self.cur_unc_beta * p_unc
-            + 0.09 * torch.clamp(d0_cands, 0.0, 1.5)
+            + 0.08 * torch.clamp(a_norm, 0.0, 1.2)
         )
-        reh_u = p_mean + 0.25 * torch.clamp(d0_cands, 0.0, 0.9)
-        unc_u = p_unc + 0.15 * torch.rand((M, C), device=dev)
+        chain_bonus = torch.where(
+            can_chain.unsqueeze(-1) & ray_is_dart & (p_mean > 0.35),
+            torch.full_like(zpd_u, 0.18),
+            torch.zeros_like(zpd_u),
+        )
+        zpd_u = zpd_u + chain_bonus
+        unc_u = p_unc + 0.20 * torch.exp(-0.5 * ((p_mean - 0.55) / 0.25).pow(2))
+        reh_u = -torch.abs(p_mean - 0.82) + 0.18 * torch.clamp(a_norm, 0.0, 1.2)
 
         mode_draw = torch.rand(M, device=dev)
-        pick_zpd = torch.argmax(zpd_u, dim=-1)
-        pick_reh = torch.argmax(reh_u, dim=-1)
-        pick_unc = torch.argmax(unc_u, dim=-1)
-        tutor_c = torch.where(mode_draw < 0.80, pick_zpd, torch.where(mode_draw < 0.90, pick_reh, pick_unc))
-        # Naive `(3L)^3` worlds deterministically take slot 0 (100% independent of Judge filtering!)
-        best_c = torch.where(is_naive, torch.zeros_like(tutor_c), tutor_c)
+        tutor_pick = torch.where(
+            mode_draw < 0.80,
+            torch.argmax(zpd_u, dim=-1),
+            torch.where(mode_draw < 0.90, torch.argmax(unc_u, dim=-1), torch.argmax(reh_u, dim=-1)),
+        )
+        best_d = torch.where(is_naive, torch.zeros_like(tutor_pick), tutor_pick)
 
-        chosen_world = cands_world[ar_m, best_c]
-        chosen_p = p_mean[ar_m, best_c]
-        chosen_d0 = d0_cands[ar_m, best_c]
-        jx_view = jx.view(M, C, self.j_dim)
-        chosen_jx = jx_view[ar_m, best_c]
-
-        # 5. Adaptive Expiration Clock: Judge-difficulty for Tutor; pure Euclidean distance clock for Naive `(3L)^3`!
-        difficulty = torch.clamp(1.0 - chosen_p, 0.0, 1.0)
-        tutor_dur = (T_MIN_TICKS + difficulty * float(T_MAX_TICKS - T_MIN_TICKS)).long()
-        naive_dur = torch.clamp((150.0 + 320.0 * chosen_d0).long(), T_MIN_TICKS, T_MAX_TICKS)
-        adapt_dur = torch.where(is_naive, naive_dur, tutor_dur)
+        sel_p0_rel = p0_all[ar_m, best_d]
+        sel_p1_rel = p1_all[ar_m, best_d]
+        sel_p2_rel = p2_all[ar_m, best_d]
+        sel_p0_w = rel_goal_to_world_gpu(root_p, root_q, sel_p0_rel, self.morph["arena_bound"])
+        sel_p1_w = rel_goal_to_world_gpu(root_p, root_q, sel_p1_rel, self.morph["arena_bound"])
+        sel_p2_w = rel_goal_to_world_gpu(root_p, root_q, sel_p2_rel, self.morph["arena_bound"])
+        sel_dart = ray_is_dart[ar_m, best_d]
+        sel_dur = final_ticks[ar_m, best_d]
+        sel_p = p_mean[ar_m, best_d]
+        sel_jx = jx_all[ar_m, best_d]
+        sel_alpha = (
+            torch.linalg.norm(sel_p0_w - x_pt_cur, dim=-1)
+            + torch.linalg.norm(sel_p1_w - sel_p0_w, dim=-1)
+            + torch.linalg.norm(sel_p2_w - sel_p1_w, dim=-1)
+        )
 
         w_geom_idx[wids] = g_idx
         w_link_idx[wids] = link_idx
         w_r_local[wids] = r_loc
         w_is_surf[wids] = is_surf
-        w_target_world[wids] = chosen_world
-        w_goal_dur[wids] = adapt_dur
-        w_pred_succ[wids] = chosen_p
-        w_judge_x0[wids] = chosen_jx
+        w_bez_p0[wids] = sel_p0_w
+        w_bez_p1[wids] = sel_p1_w
+        w_bez_p2[wids] = sel_p2_w
+        w_is_dart[wids] = sel_dart
+        w_goal_dur[wids] = sel_dur
+        w_pred_succ[wids] = sel_p
+        w_judge_x0[wids] = sel_jx
+        w_alpha_bout[wids] = sel_alpha
         if w_is_naive is not None:
             w_is_naive[wids] = is_naive
+        if w_min_z is not None:
+            w_min_z[wids] = min_z
+        if w_rel_p0_start is not None:
+            w_rel_p0_start[wids] = sel_p0_rel
+        if w_rel_p1_start is not None:
+            w_rel_p1_start[wids] = sel_p1_rel
+        if w_rel_p2_start is not None:
+            w_rel_p2_start[wids] = sel_p2_rel
+        if w_has_next_flash is not None:
+            w_has_next_flash[wids] = False
+        if w_next_target_world is not None:
+            w_next_target_world[wids] = sel_p2_w
+
+        if (
+            graph is not None
+            and w_cur_node is not None
+            and w_has_next_flash is not None
+            and w_next_target_world is not None
+            and graph.num_nodes >= 3
+            and len(graph.edge_goals) >= 2
+        ):
+            want_chain = (~is_naive) & (~can_chain) & (torch.rand(M, device=dev) < 0.14)
+            if bool(want_chain.any()):
+                c_sub = torch.where(want_chain)[0]
+                c_wids = wids[c_sub]
+                c_unodes = w_cur_node[c_wids]
+                rng_use = rng_cpu if rng_cpu is not None else np.random.default_rng()
+                prop_ch = graph.propose_dijkstra_or_bridge_chains_gpu(env, c_wids, c_unodes, rng_use)
+                if prop_ch is not None and bool(prop_ch["valid"].any()):
+                    vm = prop_ch["valid"]
+                    vw = c_wids[vm]
+                    w_geom_idx[vw] = prop_ch["g1"][vm]
+                    w_link_idx[vw] = prop_ch["li1"][vm]
+                    w_is_surf[vw] = prop_ch["sf1"][vm]
+                    w_r_local[vw] = prop_ch["rl1"][vm]
+                    w_bez_p0[vw] = prop_ch["pw0"][vm]
+                    w_bez_p1[vw] = prop_ch["pw1"][vm]
+                    w_bez_p2[vw] = prop_ch["pw2"][vm]
+                    w_is_dart[vw] = prop_ch["is_dart"][vm]
+                    w_goal_dur[vw] = prop_ch["dur1"][vm]
+                    if w_rel_p0_start is not None:
+                        w_rel_p0_start[vw] = prop_ch["rg0"][vm]
+                    if w_rel_p1_start is not None:
+                        w_rel_p1_start[vw] = prop_ch["rg1"][vm]
+                    if w_rel_p2_start is not None:
+                        w_rel_p2_start[vw] = prop_ch["rg2"][vm]
+
+                    fl_m = prop_ch["has_flash"][vm]
+                    w_has_next_flash[vw] = fl_m
+                    if w_next_geom_idx is not None:
+                        w_next_geom_idx[vw] = prop_ch["g2"][vm]
+                    if w_next_link_idx is not None:
+                        w_next_link_idx[vw] = prop_ch["li2"][vm]
+                    if w_next_is_surf is not None:
+                        w_next_is_surf[vw] = prop_ch["sf2"][vm]
+                    if w_next_r_local is not None:
+                        w_next_r_local[vw] = prop_ch["rl2"][vm]
+                    w_next_target_world[vw] = torch.where(
+                        fl_m.unsqueeze(-1), prop_ch["p_stage2"][vm], prop_ch["pw2"][vm]
+                    )
+
+                    p8_v = self.build_posture_summary_gpu(env, vw, fatigue)
+                    oh_v = F.one_hot(w_link_idx[vw], num_classes=self.K).float()
+                    head_v = torch.cat([p8_v, oh_v, w_r_local[vw] / L, w_is_surf[vw].float().unsqueeze(-1)], dim=-1)
+                    bx_v = env.xpos[vw][:, self.morph["robot_bids"]]
+                    bq_v = env.xquat[vw][:, self.morph["robot_bids"]]
+                    ar_v = torch.arange(int(vw.numel()), device=dev)
+                    xpt_v = bx_v[ar_v, w_link_idx[vw]] + quat_rotate_gpu(bq_v[ar_v, w_link_idx[vw]], w_r_local[vw])
+                    rp_v = env.xpos[vw, env._root_body_id]
+                    rq_v = env.xquat[vw, env._root_body_id]
+                    cp_v, sp_v = compute_horizontal_heading_gpu(rq_v)
+                    wxr_v, wyr_v = xpt_v[:, 0] - rp_v[:, 0], xpt_v[:, 1] - rp_v[:, 1]
+                    pt_rel_v = torch.stack([cp_v * wxr_v + sp_v * wyr_v, -sp_v * wxr_v + cp_v * wyr_v, xpt_v[:, 2]], dim=-1)
+                    t_sec_v = (w_goal_dur[vw].float() * dt_step).unsqueeze(-1)
+                    jx_v = self._compose_dragonfly_jx_gpu(
+                        head_v, pt_rel_v, prop_ch["rg0"][vm], prop_ch["rg1"][vm], prop_ch["rg2"][vm],
+                        t_sec_v, w_is_dart[vw].unsqueeze(-1),
+                    )
+                    w_judge_x0[vw] = jx_v
+                    with torch.no_grad():
+                        w_pred_succ[vw] = 0.5 * (
+                            torch.sigmoid(self.judge1(jx_v)[0]) + torch.sigmoid(self.judge2(jx_v)[0])
+                        )
+                    w_alpha_bout[vw] = (
+                        torch.linalg.norm(w_bez_p0[vw] - xpt_v, dim=-1)
+                        + torch.linalg.norm(w_bez_p1[vw] - w_bez_p0[vw], dim=-1)
+                        + torch.linalg.norm(w_bez_p2[vw] - w_bez_p1[vw], dim=-1)
+                    )
 
     @torch.no_grad()
     def record_outcomes(
@@ -893,8 +1371,10 @@ class AdaptiveTutorAI(nn.Module):
         done_target_z: torch.Tensor,
         done_d0_xy: torch.Tensor,
         done_is_naive: torch.Tensor | None = None,
+        done_alpha: torch.Tensor | None = None,
+        done_is_dart: torch.Tensor | None = None,
     ) -> None:
-        """Train Judge on ALL outcomes (including Naive `(3L)^3`!) while keeping geom competence unbiased!"""
+        """Train Judge on ALL outcomes (Dragonfly + 15% Naive!) & expand `max_solved_dart_alpha` unboundedly on dart catches!"""
         M = int(done_solved.numel())
         if M == 0:
             return
@@ -910,8 +1390,17 @@ class AdaptiveTutorAI(nn.Module):
             sol_mask = done_solved > 0.5
             self.max_solved_z = max(self.max_solved_z, float(done_target_z[sol_mask].max().item()))
             self.max_solved_xy = max(self.max_solved_xy, float(done_d0_xy[sol_mask].max().item()))
+            if done_alpha is not None:
+                if done_is_dart is not None:
+                    dart_sol = sol_mask & done_is_dart
+                    if bool(dart_sol.any()):
+                        best_da = float(done_alpha[dart_sol].max().item())
+                        if best_da > self.max_solved_dart_alpha:
+                            self.max_solved_dart_alpha = 0.70 * self.max_solved_dart_alpha + 0.30 * best_da
+                best_a = min(1.45 * self.L, float(done_alpha[sol_mask].max().item()))
+                if best_a > self.max_solved_alpha:
+                    self.max_solved_alpha = 0.70 * self.max_solved_alpha + 0.30 * best_a
 
-        # Before reference grid takes over at upd=20, update cold-start geom EMA ONLY on non-naive Tutor trials!
         for k_i in range(M):
             if done_is_naive is not None and bool(done_is_naive[k_i].item()):
                 continue
@@ -920,7 +1409,6 @@ class AdaptiveTutorAI(nn.Module):
             if self.buf_size < 2048:
                 self.geom_competence[gi] = 0.96 * self.geom_competence[gi] + 0.04 * float(done_comp[k_i].item())
 
-        # Store continuous-precision competence `c in [0, 1]` for Judge training (YES for Naive + Tutor!)
         phi_norm = torch.clamp(done_max_phi / 5.0, 0.0, 1.0)
         idx = (torch.arange(M, device=self.device) + self.buf_ptr) % self.buf_cap
         self.buf_x[idx] = done_jx
@@ -960,106 +1448,223 @@ class AdaptiveTutorAI(nn.Module):
         device: torch.device,
         forced_geom_idx: int | None = None,
         target_succ: float | None = None,
+        allow_moving: bool = False,
+        keep_current: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Single-world CPU Tutor query for live `watch.py` & deterministic 0-teleport evaluation."""
+        """Single-world CPU Tutor query: runs 1D Dragonfly Bisection (`use_vel=True`) or legacy v5 ZPD (`use_vel=False`)."""
         if target_succ is None:
             target_succ = float(self.cur_target_c)
         m, d = env.model, env.data
         L = self.L
+        dt_step = float(m.opt.timestep * env.frame_skip)
         root_bid = int(m.body(env._root_name).id)
         r_bids = morph_cpu["robot_bids_list"]
 
-        if forced_geom_idx is not None:
-            g_idx = int(forced_geom_idx)
+        if keep_current is not None:
+            g_idx = int(keep_current["geom_idx"])
+            link_idx = int(keep_current["link_idx"])
+            r_loc_np = keep_current["r_local"].copy()
+            is_surf = bool(keep_current["is_surface"])
+            min_z = float(keep_current["min_z"])
+            pt_label = str(keep_current["label"])
         else:
-            probs = self.geom_sampling_probs().cpu().numpy()
-            g_idx = int(rng.choice(len(probs), p=probs / probs.sum()))
+            if forced_geom_idx is not None:
+                g_idx = int(forced_geom_idx)
+            else:
+                probs = self.geom_sampling_probs().cpu().numpy()
+                g_idx = int(rng.choice(len(probs), p=probs / probs.sum()))
+            is_surf = bool(rng.random() < 0.50)
+            link_idx, r_loc_np, min_z, pt_label = sample_continuous_geom_point_cpu(morph_cpu, g_idx, is_surf, rng)
 
-        is_surf = bool(rng.random() < 0.50)
-        link_idx, r_loc_np, min_z, pt_label = sample_continuous_geom_point_cpu(morph_cpu, g_idx, is_surf, rng)
         x_pt_cur = active_point_world_cpu(d, r_bids, link_idx, r_loc_np)
-
         root_p = d.xpos[root_bid].copy()
         root_q = d.xquat[root_bid].copy()
         c0, s0 = compute_horizontal_heading_cpu(root_q)
         wx_r, wy_r = float(x_pt_cur[0] - root_p[0]), float(x_pt_cur[1] - root_p[1])
         pt_rel_cur = np.array([c0 * wx_r + s0 * wy_r, -s0 * wx_r + c0 * wy_r, float(x_pt_cur[2])], dtype=np.float32)
 
-        C = 52
-        cands_rel = np.zeros((C, 3), dtype=np.float32)
-        for ci in range(C):
-            if ci < 16:
-                rad = float(rng.uniform(0.06, 0.30)) * L
-                v = rng.standard_normal(3)
-                v = v / max(float(np.linalg.norm(v)), 1e-6)
-                cand = pt_rel_cur + rad * v
-            elif ci < 36:
-                rad = float(rng.uniform(0.28, 0.85)) * L
-                v = rng.standard_normal(3)
-                v = v / max(float(np.linalg.norm(v)), 1e-6)
-                cand = pt_rel_cur + rad * v
-            else:
-                cand = np.array(
-                    [
-                        float(rng.uniform(-1.45 * L, 1.45 * L)),
-                        float(rng.uniform(-1.45 * L, 1.45 * L)),
-                        float(rng.uniform(min_z, 1.45 * L)),
-                    ],
-                    dtype=np.float32,
-                )
-            if cand[2] < min_z:
-                cand[2] = min_z + (min_z - cand[2])
-            cand[2] = min(1.48 * L, max(min_z, float(cand[2])))
-            cand[0] = float(np.clip(cand[0], -1.48 * L, 1.48 * L))
-            cand[1] = float(np.clip(cand[1], -1.48 * L, 1.48 * L))
-            cands_rel[ci] = cand
-
-        cands_world = np.stack(
-            [rel_goal_to_world_cpu(root_p, root_q, cands_rel[ci], float(morph_cpu["arena_bound"])) for ci in range(C)],
-            axis=0,
-        )
-        d0_cands = np.linalg.norm(cands_world - x_pt_cur[None, :], axis=-1) / L
-
-        post_8 = self.build_posture_summary_cpu(env, fatigue_np, device)  # (1, 8)
+        post_8 = self.build_posture_summary_cpu(env, fatigue_np, device)
         oh_k = F.one_hot(torch.tensor([link_idx], device=device), num_classes=self.K).float()
         r_loc_t = torch.as_tensor(r_loc_np / L, dtype=torch.float32, device=device).unsqueeze(0)
         sf_t = torch.tensor([[1.0 if is_surf else 0.0]], dtype=torch.float32, device=device)
-        head_t = torch.cat([post_8, oh_k, r_loc_t, sf_t], dim=-1).expand(C, -1)
-        jx = torch.cat(
-            [
-                head_t,
-                torch.as_tensor(cands_rel / L, dtype=torch.float32, device=device),
-                torch.as_tensor(d0_cands[:, None], dtype=torch.float32, device=device),
-            ],
-            dim=-1,
+
+        if not self.use_vel:
+            C = 48
+            cands_rel = np.zeros((C, 3), dtype=np.float32)
+            for ci in range(C):
+                if ci < 16:
+                    rad = float(rng.uniform(0.06, 0.30)) * L
+                    v = rng.standard_normal(3)
+                    cand = pt_rel_cur + rad * (v / max(float(np.linalg.norm(v)), 1e-6))
+                elif ci < 34:
+                    rad = float(rng.uniform(0.28, 0.85)) * L
+                    v = rng.standard_normal(3)
+                    cand = pt_rel_cur + rad * (v / max(float(np.linalg.norm(v)), 1e-6))
+                else:
+                    cand = np.array(
+                        [float(rng.uniform(-1.45 * L, 1.45 * L)), float(rng.uniform(-1.45 * L, 1.45 * L)), float(rng.uniform(min_z, 1.45 * L))],
+                        dtype=np.float32,
+                    )
+                if cand[2] < min_z:
+                    cand[2] = min_z + (min_z - cand[2])
+                cand[2] = min(1.48 * L, max(min_z, float(cand[2])))
+                cand[0] = float(np.clip(cand[0], -1.48 * L, 1.48 * L))
+                cand[1] = float(np.clip(cand[1], -1.48 * L, 1.48 * L))
+                cands_rel[ci] = cand
+
+            cands_world = np.stack([rel_goal_to_world_cpu(root_p, root_q, cands_rel[ci], float(morph_cpu["arena_bound"])) for ci in range(C)], axis=0)
+            d0_cands = np.linalg.norm(cands_world - x_pt_cur[None, :], axis=-1) / L
+            head_t = torch.cat([post_8, oh_k, r_loc_t, sf_t], dim=-1).expand(C, -1)
+            jx = torch.cat(
+                [head_t, torch.as_tensor(cands_rel / L, dtype=torch.float32, device=device), torch.as_tensor(d0_cands[:, None], dtype=torch.float32, device=device)],
+                dim=-1,
+            )
+            p1 = torch.sigmoid(self.judge1(jx)[0]).cpu().numpy()
+            p2 = torch.sigmoid(self.judge2(jx)[0]).cpu().numpy()
+            p_mean = 0.5 * (p1 + p2)
+            p_unc = np.abs(p1 - p2)
+            util = np.exp(-0.5 * (((p_mean - target_succ) / TUTOR_SUCC_SIGMA) ** 2)) + float(self.cur_unc_beta) * p_unc + 0.12 * np.clip(d0_cands, 0.0, 1.4)
+            pick = int(np.argmax(util))
+            p_sel = float(p_mean[pick])
+            dur_ticks = int(T_MIN_TICKS + (1.0 - np.clip(p_sel, 0.0, 1.0)) * float(T_MAX_TICKS - T_MIN_TICKS))
+            pw_sel = cands_world[pick]
+            return {
+                "geom_idx": g_idx, "link_idx": link_idx, "r_local": r_loc_np, "is_surface": is_surf,
+                "min_z": min_z, "label": pt_label, "p_world": pw_sel,
+                "p0_world": pw_sel, "p1_world": pw_sel, "p2_world": pw_sel, "is_dart": False,
+                "v_world": np.zeros(3, dtype=np.float64), "rel_goal": cands_rel[pick],
+                "pred_succ": p_sel, "pred_unc": float(p_unc[pick]), "dur_ticks": dur_ticks,
+            }
+
+        D = 20
+        n_perch = 10 if allow_moving else 20
+        n_dart = D - n_perch
+        u0_list, u1_list, u2_list, dart_flags, ticks_list = [], [], [], [], []
+        for ri in range(n_perch):
+            v = rng.standard_normal(3).astype(np.float32)
+            if ri >= n_perch - 3:
+                v[2] = abs(v[2]) + 0.55
+            v = v / max(float(np.linalg.norm(v)), 1e-6)
+            u0_list.append(v)
+            u1_list.append(v)
+            u2_list.append(v)
+            dart_flags.append(False)
+            ticks_list.append(220)
+
+        for ri in range(n_dart):
+            e2 = rng.standard_normal(3).astype(np.float32)
+            if ri < n_dart - 2:
+                e2[2] *= 0.28
+            else:
+                e2[2] = abs(e2[2]) + 0.65
+            e2 = e2 / max(float(np.linalg.norm(e2)), 1e-6)
+            ro = rng.standard_normal(3).astype(np.float32)
+            ep = ro - float(np.dot(ro, e2)) * e2
+            ep = ep / max(float(np.linalg.norm(ep)), 1e-6)
+            kap = float(rng.uniform(-0.55, 0.55))
+            eta = float(rng.uniform(0.25, 0.85))
+            up_v = np.array([0.0, 0.0, 0.35 if ri >= n_dart - 2 else 0.0], dtype=np.float32)
+            rd0 = 0.22 * e2
+            rd1 = (0.22 + 0.78 * eta) * e2 + kap * ep + up_v
+            rd2 = e2
+            rlen = max(1e-5, float(np.linalg.norm(rd0) + np.linalg.norm(rd1 - rd0) + np.linalg.norm(rd2 - rd1)))
+            u0_list.append(rd0 / rlen)
+            u1_list.append(rd1 / rlen)
+            u2_list.append(rd2 / rlen)
+            dart_flags.append(True)
+            ticks_list.append(int(rng.integers(40, 73)))
+
+        u_d0 = torch.as_tensor(np.stack(u0_list), dtype=torch.float32, device=device).unsqueeze(0)
+        u_d1 = torch.as_tensor(np.stack(u1_list), dtype=torch.float32, device=device).unsqueeze(0)
+        u_d2 = torch.as_tensor(np.stack(u2_list), dtype=torch.float32, device=device).unsqueeze(0)
+        ray_is_dart = torch.as_tensor(dart_flags, dtype=torch.bool, device=device).unsqueeze(0)
+        ray_ticks = torch.as_tensor(ticks_list, dtype=torch.long, device=device).unsqueeze(0)
+        ray_t_sec = (ray_ticks.float() * dt_step).unsqueeze(-1)
+
+        alpha_min = 0.055 * L
+        perch_cap = 1.45 * L
+        dart_cap = max(0.65 * L, 2.25 * self.max_solved_dart_alpha)
+        alpha_cap = max(perch_cap, dart_cap)
+        z_ceil = max(1.50 * L, float(morph_cpu["z_floor"]) + 1.35 * self.max_solved_z)
+        pt_head_exp = torch.cat([post_8, oh_k, r_loc_t, sf_t], dim=-1).unsqueeze(1).expand(1, D, 12 + self.K)
+        pt_rel_exp = torch.as_tensor(pt_rel_cur, dtype=torch.float32, device=device).view(1, 1, 3).expand(1, D, 3)
+        mz_exp = torch.full((1, D), min_z, dtype=torch.float32, device=device)
+
+        ray_cap_t = torch.where(
+            ray_is_dart.unsqueeze(-1),
+            torch.full((1, D, 1), dart_cap, dtype=torch.float32, device=device),
+            torch.full((1, D, 1), perch_cap, dtype=torch.float32, device=device),
         )
-        l1, _ = self.judge1(jx)
-        l2, _ = self.judge2(jx)
-        p1 = torch.sigmoid(l1).cpu().numpy()
-        p2 = torch.sigmoid(l2).cpu().numpy()
-        p_mean = 0.5 * (p1 + p2)
-        p_unc = np.abs(p1 - p2)
+        log_lo = torch.full((1, D, 1), math.log(max(alpha_min, 1e-4)), dtype=torch.float32, device=device)
+        log_hi = torch.log(torch.clamp(ray_cap_t, min=alpha_min * 1.05))
+        for _ in range(8):
+            log_mid = 0.5 * (log_lo + log_hi)
+            mid = torch.exp(log_mid)
+            p0_m = self._clamp_bezier_rel_gpu(pt_rel_exp + mid * u_d0, mz_exp, z_ceil)
+            p1_m = self._clamp_bezier_rel_gpu(pt_rel_exp + mid * u_d1, mz_exp, z_ceil)
+            p2_m = self._clamp_bezier_rel_gpu(pt_rel_exp + mid * u_d2, mz_exp, z_ceil)
+            perch_sec_m = torch.clamp(4.8 + (mid / max(perch_cap, 1e-4)) * 11.5, 4.8, 18.0)
+            t_sec_m = torch.where(ray_is_dart.unsqueeze(-1), ray_t_sec, perch_sec_m)
+            jx_m = self._compose_dragonfly_jx_gpu(
+                pt_head_exp, pt_rel_exp, p0_m, p1_m, p2_m, t_sec_m, ray_is_dart.unsqueeze(-1)
+            ).reshape(D, self.j_dim)
+            pm = (0.5 * (torch.sigmoid(self.judge1(jx_m)[0]) + torch.sigmoid(self.judge2(jx_m)[0]))).view(1, D, 1)
+            log_lo = torch.where(pm > target_succ, log_mid, log_lo)
+            log_hi = torch.where(pm > target_succ, log_hi, log_mid)
+
+        alpha_star = torch.exp(0.5 * (log_lo + log_hi))
+        p0_all = self._clamp_bezier_rel_gpu(pt_rel_exp + alpha_star * u_d0, mz_exp, z_ceil).squeeze(0)
+        p1_all = self._clamp_bezier_rel_gpu(pt_rel_exp + alpha_star * u_d1, mz_exp, z_ceil).squeeze(0)
+        p2_all = self._clamp_bezier_rel_gpu(pt_rel_exp + alpha_star * u_d2, mz_exp, z_ceil).squeeze(0)
+        jx_f = self._compose_dragonfly_jx_gpu(
+            pt_head_exp, pt_rel_exp, p0_all.unsqueeze(0), p1_all.unsqueeze(0), p2_all.unsqueeze(0),
+            ray_t_sec, ray_is_dart.unsqueeze(-1),
+        ).reshape(D, self.j_dim)
+        p1_np = torch.sigmoid(self.judge1(jx_f)[0]).cpu().numpy()
+        p2_np = torch.sigmoid(self.judge2(jx_f)[0]).cpu().numpy()
+        p_mean = 0.5 * (p1_np + p2_np)
+        p_unc = np.abs(p1_np - p2_np)
+        a_np = alpha_star.squeeze().cpu().numpy()
 
         util = (
             np.exp(-0.5 * (((p_mean - target_succ) / TUTOR_SUCC_SIGMA) ** 2))
             + float(self.cur_unc_beta) * p_unc
-            + 0.12 * np.clip(d0_cands, 0.0, 1.4)
+            + 0.08 * np.clip(a_np / max(alpha_cap, 1e-4), 0.0, 1.2)
         )
+        if keep_current is not None and allow_moving:
+            util += np.where(np.asarray(dart_flags) & (p_mean > 0.35), 0.18, 0.0)
+
         pick = int(np.argmax(util))
         p_sel = float(p_mean[pick])
-        u_sel = float(p_unc[pick])
-        dur_ticks = int(T_MIN_TICKS + (1.0 - np.clip(p_sel, 0.0, 1.0)) * float(T_MAX_TICKS - T_MIN_TICKS))
+        is_dart_sel = bool(dart_flags[pick])
+        dur_ticks = int(ticks_list[pick]) if is_dart_sel else int(T_MIN_TICKS + (1.0 - np.clip(p_sel, 0.0, 1.0)) * float(T_MAX_TICKS - T_MIN_TICKS))
+
+        ab = float(morph_cpu["arena_bound"])
+        p0_rel_np = p0_all[pick].cpu().numpy()
+        p1_rel_np = p1_all[pick].cpu().numpy()
+        p2_rel_np = p2_all[pick].cpu().numpy()
+        p0_w = rel_goal_to_world_cpu(root_p, root_q, p0_rel_np, ab)
+        p1_w = rel_goal_to_world_cpu(root_p, root_q, p1_rel_np, ab)
+        p2_w = rel_goal_to_world_cpu(root_p, root_q, p2_rel_np, ab)
+        _, v0_w, _ = evaluate_bezier_dragonfly_cpu(p0_w, p1_w, p2_w, 0, dur_ticks, is_dart_sel, dt_step)
         return {
             "geom_idx": g_idx,
             "link_idx": link_idx,
             "r_local": r_loc_np,
             "is_surface": is_surf,
+            "min_z": min_z,
             "label": pt_label,
-            "p_world": cands_world[pick],
-            "rel_goal": cands_rel[pick],
+            "p_world": p0_w,
+            "p0_world": p0_w,
+            "p1_world": p1_w,
+            "p2_world": p2_w,
+            "is_dart": is_dart_sel,
+            "v_world": v0_w,
+            "rel_goal": p2_rel_np,
             "pred_succ": p_sel,
-            "pred_unc": u_sel,
+            "pred_unc": float(p_unc[pick]),
             "dur_ticks": dur_ticks,
+            "alpha_star": float(a_np[pick]),
         }
 
     def export_state(self) -> dict[str, Any]:
@@ -1073,11 +1678,18 @@ class AdaptiveTutorAI(nn.Module):
             "cur_target_c": self.cur_target_c,
             "cur_unc_beta": self.cur_unc_beta,
             "c_grid_mean": self.c_grid_mean,
+            "c_grid_static": self.c_grid_static,
+            "c_grid_dynamic": self.c_grid_dynamic,
             "c_grid_fast": self.c_grid_fast,
             "c_grid_slow": self.c_grid_slow,
             "lp_global": self.lp_global,
             "naive_solves": self.naive_solves,
             "naive_attempts": self.naive_attempts,
+            "max_solved_alpha": self.max_solved_alpha,
+            "max_solved_dart_alpha": self.max_solved_dart_alpha,
+            "min_c_dwell": self.min_c_dwell,
+            "z68_star": self.z68_star,
+            "v68_star": self.v68_star,
             "max_solved_z": self.max_solved_z,
             "max_solved_xy": self.max_solved_xy,
             "total_solved": self.total_solved,
@@ -1095,11 +1707,20 @@ class AdaptiveTutorAI(nn.Module):
         self.cur_target_c = float(st.get("cur_target_c", TUTOR_V5_BASE_C))
         self.cur_unc_beta = float(st.get("cur_unc_beta", 0.55))
         self.c_grid_mean = float(st.get("c_grid_mean", 0.25))
+        self.c_grid_static = float(st.get("c_grid_static", self.c_grid_mean))
+        self.c_grid_dynamic = float(st.get("c_grid_dynamic", 0.10))
         self.c_grid_fast = float(st.get("c_grid_fast", self.c_grid_mean))
         self.c_grid_slow = float(st.get("c_grid_slow", self.c_grid_mean))
         self.lp_global = float(st.get("lp_global", 0.0))
         self.naive_solves = int(st.get("naive_solves", 0))
         self.naive_attempts = int(st.get("naive_attempts", 0))
+        self.max_solved_alpha = float(st.get("max_solved_alpha", self.max_solved_alpha))
+        self.max_solved_dart_alpha = float(
+            st.get("max_solved_dart_alpha", min(self.max_solved_alpha, 1.15 * self.L))
+        )
+        self.min_c_dwell = int(st.get("min_c_dwell", 0))
+        self.z68_star = float(st.get("z68_star", self.z68_star))
+        self.v68_star = float(st.get("v68_star", self.v68_star))
         self.max_solved_z = float(st.get("max_solved_z", self.max_solved_z))
         self.max_solved_xy = float(st.get("max_solved_xy", self.max_solved_xy))
         self.total_solved = int(st.get("total_solved", 0))
@@ -1760,6 +2381,254 @@ def build_v5_input_cpu(
     return torch.nan_to_num(feat, nan=0.0, posinf=0.0, neginf=0.0), d_pos, d_phase, dp_ego_np, x_pt_np
 
 
+def build_v6_input_gpu(
+    env: UniversalMjWarpEnv,
+    morph: dict[str, Any],
+    blind_obs: torch.Tensor,
+    fatigue: torch.Tensor,
+    c_pain: torch.Tensor,
+    l_pain: torch.Tensor,
+    prev_body_xpos: torch.Tensor,
+    prev_body_xquat: torch.Tensor,
+    cur_body_xpos: torch.Tensor,
+    cur_body_xquat: torch.Tensor,
+    w_link_idx: torch.Tensor,
+    w_r_local: torch.Tensor,
+    w_is_surf: torch.Tensor,
+    p_world: torch.Tensor,
+    v_target_world: torch.Tensor,
+    next_p_world: torch.Tensor,
+    has_next_flash: torch.Tensor,
+    pid_int_ego: torch.Tensor,
+    max_phi_so_far: torch.Tensor,
+    T_bored: torch.Tensor,
+    z_try: torch.Tensor,
+    rem_frac: torch.Tensor,
+    is_dart: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build v6 Markov state: v5 nociception + Dragonfly Curve Velocity `v*(t)` + Receding-Horizon Curve/Flash Preview!"""
+    N = env.num_envs
+    K = morph["K"]
+    L = morph["L_span"]
+    dt = float(env.model.opt.timestep * env.frame_skip)
+
+    root_pos = env.xpos[:, env._root_body_id]
+    root_quat = env.xquat[:, env._root_body_id]
+    grav_ego = _quat_rotate_inv(root_quat, env._grav_world.expand(N, 3))
+
+    if env._has_freejoint:
+        fa = env._root_dof_adr
+        v_world = env.qvel[:, fa : fa + 3]
+        w_ego = env.qvel[:, fa + 3 : fa + 6]
+        v_ego = _quat_rotate_inv(root_quat, v_world) / L
+        w_norm = torch.clamp(w_ego / 6.0, -3.0, 3.0)
+    else:
+        v_ego = torch.zeros((N, 3), device=env.device)
+        w_norm = torch.zeros((N, 3), device=env.device)
+
+    x_pt = active_point_world_gpu(cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local)
+    prev_x_pt = active_point_world_gpu(prev_body_xpos, prev_body_xquat, w_link_idx, w_r_local)
+    dx_1step = x_pt - prev_x_pt
+    dx_rel_1step = dx_1step - v_target_world * dt
+
+    oh_b = F.one_hot(w_link_idx, num_classes=K).float()
+    r_loc_norm = w_r_local / L
+
+    dp_w = p_world - x_pt
+    d_pos = torch.linalg.norm(dp_w, dim=-1)
+    if is_dart is not None:
+        base_br = torch.where(is_dart, torch.full_like(d_pos, 0.65), torch.full_like(d_pos, 2.0))
+    else:
+        base_br = torch.full_like(d_pos, 2.0)
+    brake_sc = torch.where(has_next_flash, torch.full_like(d_pos, 0.30), base_br)
+    d_phase = torch.hypot(d_pos, brake_sc * torch.linalg.norm(dx_rel_1step, dim=-1))
+
+    dp_ego = _quat_rotate_inv(root_quat, dp_w) / L
+    dir_ego = _quat_rotate_inv(root_quat, dp_w / (d_pos.unsqueeze(-1) + LOG_EPS * L))
+    vel_pt_ego = torch.clamp(_quat_rotate_inv(root_quat, dx_1step / max(dt, 1e-4)) / L, -12.0, 12.0)
+    rel_pt_ego = _quat_rotate_inv(root_quat, x_pt - root_pos) / L
+
+    v_tgt_ego = torch.clamp(_quat_rotate_inv(root_quat, v_target_world) / L, -12.0, 12.0)
+    lookahead_w = next_p_world - p_world
+    lookahead_ego = torch.clamp(_quat_rotate_inv(root_quat, lookahead_w) / L, -6.0, 6.0)
+
+    log_d_pos = torch.log(d_pos / L + LOG_EPS)
+    log_d_phase = torch.log(d_phase / L + LOG_EPS)
+    phi_now = -log_d_phase
+    record_gap = torch.clamp(max_phi_so_far - phi_now, 0.0, 6.0) / 3.0
+
+    noc_contact = torch.log1p(torch.clamp(c_pain, min=0.0)) / 2.5
+    noc_ligament = torch.log1p(torch.clamp(l_pain, min=0.0)) / 2.5
+
+    meta = torch.stack(
+        [
+            w_is_surf.float(),
+            x_pt[:, 2] / L,
+            (p_world[:, 2] - x_pt[:, 2]) / L,
+            d_pos / L,
+            log_d_pos / 3.5,
+            log_d_phase / 3.5,
+            max_phi_so_far / 3.5,
+            record_gap,
+            T_bored,
+            rem_frac,
+            noc_contact,
+            noc_ligament,
+            has_next_flash.float(),
+        ],
+        dim=-1,
+    )
+
+    feat = torch.cat(
+        [
+            blind_obs,
+            fatigue,
+            grav_ego,
+            v_ego,
+            w_norm,
+            oh_b,
+            r_loc_norm,
+            rel_pt_ego,
+            dp_ego,
+            pid_int_ego,
+            dir_ego,
+            vel_pt_ego,
+            v_tgt_ego,
+            lookahead_ego,
+            meta,
+            z_try,
+        ],
+        dim=-1,
+    )
+    return torch.nan_to_num(feat, nan=0.0, posinf=0.0, neginf=0.0), d_pos, d_phase, dp_ego, x_pt
+
+
+def build_v6_input_cpu(
+    env: BlindRobotEnv,
+    morph_cpu: dict[str, Any],
+    blind_obs_np: np.ndarray,
+    fatigue_np: np.ndarray,
+    c_pain: float,
+    l_pain: float,
+    prev_body_xpos_np: np.ndarray,
+    prev_body_xquat_np: np.ndarray,
+    link_idx: int,
+    r_local_np: np.ndarray,
+    is_surf: bool,
+    p_world_np: np.ndarray,
+    v_target_world_np: np.ndarray,
+    next_p_world_np: np.ndarray,
+    has_next_flash: bool,
+    pid_int_ego_np: np.ndarray,
+    max_phi_so_far: float,
+    T_bored: float,
+    z_try_np: np.ndarray,
+    rem_frac: float = 1.0,
+    device: torch.device = torch.device("cpu"),
+    is_dart: bool = False,
+) -> tuple[torch.Tensor, float, float, np.ndarray, np.ndarray]:
+    """Exact single-world CPU mirror of `build_v6_input_gpu`."""
+    m, d = env.model, env.data
+    K = int(morph_cpu["K"])
+    L = float(morph_cpu["L_span"])
+    r_bids = morph_cpu["robot_bids_list"]
+    dt = float(m.opt.timestep * env.frame_skip)
+    root_bid = int(m.body(env._root_name).id)
+
+    root_pos = torch.as_tensor(d.xpos[root_bid].copy(), dtype=torch.float32, device=device).unsqueeze(0)
+    root_quat = torch.as_tensor(d.xquat[root_bid].copy(), dtype=torch.float32, device=device).unsqueeze(0)
+    grav_ego = _quat_rotate_inv(root_quat, torch.tensor([[0.0, 0.0, -1.0]], dtype=torch.float32, device=device))
+
+    if env._root_freejoint_name is not None:
+        fa = int(m.joint(env._root_freejoint_name).dofadr[0])
+        vw = torch.as_tensor(d.qvel[fa : fa + 3].copy(), dtype=torch.float32, device=device).unsqueeze(0)
+        we = torch.as_tensor(d.qvel[fa + 3 : fa + 6].copy(), dtype=torch.float32, device=device).unsqueeze(0)
+        v_ego = _quat_rotate_inv(root_quat, vw) / L
+        w_norm = torch.clamp(we / 6.0, -3.0, 3.0)
+    else:
+        v_ego = torch.zeros((1, 3), device=device)
+        w_norm = torch.zeros((1, 3), device=device)
+
+    x_pt_np = active_point_world_cpu(d, r_bids, link_idx, r_local_np)
+    prev_x_pt_np = prev_body_xpos_np[link_idx] + quat_rotate_cpu(prev_body_xquat_np[link_idx], r_local_np.astype(np.float64))
+    dx_1step_np = x_pt_np - prev_x_pt_np
+    dx_rel_1step_np = dx_1step_np - v_target_world_np * dt
+
+    oh_b = F.one_hot(torch.tensor([link_idx], device=device), num_classes=K).float()
+    r_loc_norm = torch.as_tensor(r_local_np / L, dtype=torch.float32, device=device).unsqueeze(0)
+
+    x_pt = torch.as_tensor(x_pt_np, dtype=torch.float32, device=device).unsqueeze(0)
+    dx_1step = torch.as_tensor(dx_1step_np, dtype=torch.float32, device=device).unsqueeze(0)
+    p_t = torch.as_tensor(p_world_np, dtype=torch.float32, device=device).unsqueeze(0)
+    v_tgt_t = torch.as_tensor(v_target_world_np, dtype=torch.float32, device=device).unsqueeze(0)
+    next_p_t = torch.as_tensor(next_p_world_np, dtype=torch.float32, device=device).unsqueeze(0)
+
+    dp_w = p_t - x_pt
+    d_pos = float(torch.linalg.norm(dp_w, dim=-1).item())
+    brake_sc = 0.30 if has_next_flash else (0.65 if is_dart else 2.0)
+    d_phase = math.hypot(d_pos, brake_sc * float(np.linalg.norm(dx_rel_1step_np)))
+
+    dp_ego = _quat_rotate_inv(root_quat, dp_w) / L
+    dp_ego_np = dp_ego.squeeze(0).cpu().numpy()
+    dir_ego = _quat_rotate_inv(root_quat, dp_w / (d_pos + LOG_EPS * L))
+    vel_pt_ego = torch.clamp(_quat_rotate_inv(root_quat, dx_1step / max(dt, 1e-4)) / L, -12.0, 12.0)
+    rel_pt_ego = _quat_rotate_inv(root_quat, x_pt - root_pos) / L
+    v_tgt_ego = torch.clamp(_quat_rotate_inv(root_quat, v_tgt_t) / L, -12.0, 12.0)
+    la_w = next_p_t - p_t
+    lookahead_ego = torch.clamp(_quat_rotate_inv(root_quat, la_w) / L, -6.0, 6.0)
+
+    log_d_pos = math.log(d_pos / L + LOG_EPS)
+    log_d_phase = math.log(d_phase / L + LOG_EPS)
+    phi_now = -log_d_phase
+    record_gap = min(6.0, max(0.0, max_phi_so_far - phi_now)) / 3.0
+
+    noc_c = math.log1p(max(0.0, c_pain)) / 2.5
+    noc_l = math.log1p(max(0.0, l_pain)) / 2.5
+
+    meta = torch.tensor(
+        [[
+            1.0 if is_surf else 0.0,
+            float(x_pt_np[2]) / L,
+            float(p_world_np[2] - x_pt_np[2]) / L,
+            d_pos / L,
+            log_d_pos / 3.5,
+            log_d_phase / 3.5,
+            max_phi_so_far / 3.5,
+            record_gap,
+            T_bored,
+            rem_frac,
+            noc_c,
+            noc_l,
+            1.0 if has_next_flash else 0.0,
+        ]],
+        dtype=torch.float32,
+        device=device,
+    )
+
+    feat = torch.cat(
+        [
+            torch.as_tensor(blind_obs_np[None], dtype=torch.float32, device=device),
+            torch.as_tensor(fatigue_np[None], dtype=torch.float32, device=device),
+            grav_ego,
+            v_ego,
+            w_norm,
+            oh_b,
+            r_loc_norm,
+            rel_pt_ego,
+            dp_ego,
+            torch.as_tensor(pid_int_ego_np[None], dtype=torch.float32, device=device),
+            dir_ego,
+            vel_pt_ego,
+            v_tgt_ego,
+            lookahead_ego,
+            meta,
+            torch.as_tensor(z_try_np[None], dtype=torch.float32, device=device),
+        ],
+        dim=-1,
+    )
+    return torch.nan_to_num(feat, nan=0.0, posinf=0.0, neginf=0.0), d_pos, d_phase, dp_ego_np, x_pt_np
+
+
 def update_pid_integral_gpu(pid_int_ego: torch.Tensor, dp_ego: torch.Tensor) -> torch.Tensor:
     return torch.clamp(
         PID_INT_LAMBDA * pid_int_ego + (1.0 - PID_INT_LAMBDA) * torch.clamp(dp_ego, -1.0, 1.0),
@@ -1951,8 +2820,10 @@ def _add_3d_target_markers(
     rgba_sphere: tuple[float, float, float, float] = (0.15, 0.95, 0.55, 0.75),
     radius: float = 0.060,
     boredom_temp: float = 0.0,
+    next_target_pos: np.ndarray | None = None,
+    target_vel: np.ndarray | None = None,
 ) -> None:
-    if scn.ngeom + 3 > scn.maxgeom:
+    if scn.ngeom + 6 > scn.maxgeom:
         return
     g_sph = scn.geoms[scn.ngeom]
     mujoco.mjv_initGeom(
@@ -1979,6 +2850,38 @@ def _add_3d_target_markers(
         )
         mujoco.mjv_connector(
             g_con, mujoco.mjtGeom.mjGEOM_CAPSULE, 0.011, body_pt_pos.astype(np.float64), target_pos.astype(np.float64),
+        )
+        scn.ngeom += 1
+
+    # Moving-rabbit velocity arrow cue (`target_vel`)
+    if target_vel is not None and float(np.linalg.norm(target_vel)) > 0.05:
+        v_tip = target_pos.astype(np.float64) + 0.40 * target_vel.astype(np.float64)
+        g_vel = scn.geoms[scn.ngeom]
+        mujoco.mjv_initGeom(
+            g_vel, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3, dtype=np.float64),
+            np.zeros(3, dtype=np.float64), np.eye(3, dtype=np.float64).ravel(),
+            np.array([0.20, 1.0, 0.65, 0.82], dtype=np.float32),
+        )
+        mujoco.mjv_connector(g_vel, mujoco.mjtGeom.mjGEOM_CAPSULE, 0.013, target_pos.astype(np.float64), v_tip)
+        scn.ngeom += 1
+
+    # Fast-flashing next-waypoint gold preview sphere + connector (`next_target_pos`)
+    if next_target_pos is not None and float(np.linalg.norm(next_target_pos - target_pos)) > 0.025:
+        g_nx = scn.geoms[scn.ngeom]
+        mujoco.mjv_initGeom(
+            g_nx, mujoco.mjtGeom.mjGEOM_SPHERE, np.array([radius * 0.78, 0.0, 0.0], dtype=np.float64),
+            next_target_pos.astype(np.float64), np.eye(3, dtype=np.float64).ravel(),
+            np.array([1.0, 0.82, 0.20, 0.46], dtype=np.float32),
+        )
+        scn.ngeom += 1
+        g_nc = scn.geoms[scn.ngeom]
+        mujoco.mjv_initGeom(
+            g_nc, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3, dtype=np.float64),
+            np.zeros(3, dtype=np.float64), np.eye(3, dtype=np.float64).ravel(),
+            np.array([1.0, 0.82, 0.20, 0.34], dtype=np.float32),
+        )
+        mujoco.mjv_connector(
+            g_nc, mujoco.mjtGeom.mjGEOM_CAPSULE, 0.007, target_pos.astype(np.float64), next_target_pos.astype(np.float64)
         )
         scn.ngeom += 1
 
@@ -2016,9 +2919,11 @@ class GPUHighlightRecorder:
 
         self.ring_qpos = torch.zeros((self.T, self.K, nq), dtype=torch.float32, device=device)
         self.ring_target = torch.zeros((self.T, self.K, 3), dtype=torch.float32, device=device)
+        self.ring_next_target = torch.zeros((self.T, self.K, 3), dtype=torch.float32, device=device)
         self.ring_pt = torch.zeros((self.T, self.K, 3), dtype=torch.float32, device=device)
         self.ring_temp = torch.zeros((self.T, self.K), dtype=torch.float32, device=device)
         self.ring_top_z = torch.zeros((self.T, self.K), dtype=torch.float32, device=device)
+        self.ring_grav_x = torch.zeros((self.T, self.K), dtype=torch.float32, device=device)
         self.ring_pain = torch.zeros((self.T, self.K), dtype=torch.float32, device=device)
         self.ring_air = torch.zeros((self.T, self.K), dtype=torch.bool, device=device)
         self.ring_err = torch.full((self.T, self.K), 9.9, dtype=torch.float32, device=device)
@@ -2028,6 +2933,8 @@ class GPUHighlightRecorder:
         self.cooldown = torch.zeros(self.K, dtype=torch.long, device=device)
         self.best_clean_z = float(morph["z_floor"] + 0.16)
         self.best_loco_xy = 0.45
+        self.best_upright_walk = 0.50
+        self.best_prone_score = 0.55
         self.best_air_score = 3.0
         self.next_id = 0
         self.clips: list[dict[str, Any]] = []
@@ -2044,14 +2951,24 @@ class GPUHighlightRecorder:
         total_normal_pain: torch.Tensor,
         d_pos: torch.Tensor,
         bad: torch.Tensor | None = None,
+        w_next_target_world: torch.Tensor | None = None,
+        w_has_next_flash: torch.Tensor | None = None,
     ) -> None:
         k = self.K
         p = self.ptr
         self.ring_qpos[p].copy_(env.qpos[:k])
         self.ring_target[p].copy_(w_target_world[:k])
+        if w_next_target_world is not None and w_has_next_flash is not None:
+            nx_k = torch.where(w_has_next_flash[:k].unsqueeze(-1), w_next_target_world[:k], w_target_world[:k])
+            self.ring_next_target[p].copy_(nx_k)
+        else:
+            self.ring_next_target[p].copy_(w_target_world[:k])
         self.ring_pt[p].copy_(x_pt_now[:k])
         self.ring_temp[p].copy_(w_T_bored[:k])
         self.ring_top_z[p].copy_(top_z_now[:k])
+        rq_k = env.xquat[:k, env._root_body_id]
+        ge_k = _quat_rotate_inv(rq_k, env._grav_world.expand(k, 3))
+        self.ring_grav_x[p].copy_(ge_k[:, 0])
         self.ring_pain[p].copy_(total_normal_pain[:k])
         raw_touch_k = env.sensordata[:k, env._touch_idx]
         self.ring_air[p].copy_(raw_touch_k.max(dim=-1).values < 1.0)
@@ -2064,6 +2981,13 @@ class GPUHighlightRecorder:
             self.cooldown = torch.where(bad[:k], torch.full_like(self.cooldown, self.T + 4), self.cooldown)
 
     @torch.no_grad()
+    def on_branch(self, branched_wids: torch.Tensor) -> None:
+        """Cooldown monitored worlds after Go-Explore / Falling-Cat branching so clips never span a teleport!"""
+        in_k = branched_wids < self.K
+        if bool(in_k.any()):
+            self.cooldown[branched_wids[in_k]] = self.T + 4
+
+    @torch.no_grad()
     def on_recenter(self, f_ids: torch.Tensor, shift_xy: torch.Tensor) -> None:
         """Shift historical `(x, y)` inside the ring buffer whenever a monitored world recenters at 50m!"""
         in_k = f_ids < self.K
@@ -2073,6 +2997,7 @@ class GPUHighlightRecorder:
         s_k = shift_xy[in_k].unsqueeze(0)  # (1, M_k, 2)
         self.ring_qpos[:, w_k, 0:2] -= s_k
         self.ring_target[:, w_k, 0:2] -= s_k
+        self.ring_next_target[:, w_k, 0:2] -= s_k
         self.ring_pt[:, w_k, 0:2] -= s_k
 
     def _extract_world_clip(self, w: int) -> dict[str, np.ndarray]:
@@ -2084,6 +3009,7 @@ class GPUHighlightRecorder:
         return {
             "qpos": self.ring_qpos[idx, w].detach().cpu().numpy().astype(np.float32),
             "target": self.ring_target[idx, w].detach().cpu().numpy().astype(np.float32),
+            "next_target": self.ring_next_target[idx, w].detach().cpu().numpy().astype(np.float32),
             "pt": self.ring_pt[idx, w].detach().cpu().numpy().astype(np.float32),
             "temp": self.ring_temp[idx, w].detach().cpu().numpy().astype(np.float32),
         }
@@ -2158,6 +3084,8 @@ class GPUHighlightRecorder:
         w_geom_idx: torch.Tensor,
         recent_solved_mask: torch.Tensor,
         recent_solved_is_naive: torch.Tensor,
+        recent_solved_z: torch.Tensor | None = None,
+        recent_solved_geom: torch.Tensor | None = None,
     ) -> bool:
         """Scan `64`-world ring buffer for fresh physical breakthroughs (`< 0.2 ms` on GPU). Returns True on new height record."""
         if self.filled < min(64, self.T):
@@ -2179,12 +3107,13 @@ class GPUHighlightRecorder:
         gnames = self.morph["geom_names"]
         new_height = False
 
-        # 1. Developmental Height Breakthrough (clean low-pain peak `top_z` exceeding all-time record by >= 3.5cm!)
+        # 1. Ground-Supported Developmental Height Breakthrough (low-pain, `~air` ground contact, sustained >= 6 ticks!)
         if bool(clean_w.any()):
-            # Require peak height frame itself to also be low-pain (`pn < 0.90`) so head-stands cannot win!
-            clean_tz = torch.where(pn < 0.90, tz, torch.zeros_like(tz))
+            supported_clean = (pn < 0.90) & (~air)
+            clean_tz = torch.where(supported_clean, tz, torch.zeros_like(tz))
             pk_per_w = clean_tz.max(dim=0).values
-            pk_masked = torch.where(clean_w, pk_per_w, torch.zeros_like(pk_per_w))
+            sust_cnt = (supported_clean & (tz >= (pk_per_w.unsqueeze(0) - 0.06))).sum(dim=0)
+            pk_masked = torch.where(clean_w & (sust_cnt >= 6), pk_per_w, torch.zeros_like(pk_per_w))
             w_best_z = int(torch.argmax(pk_masked).item())
             val_z = float(pk_masked[w_best_z].item())
             if val_z >= self.best_clean_z + 0.035:
@@ -2203,12 +3132,13 @@ class GPUHighlightRecorder:
                 ready = (self.cooldown <= 0) & cont_ok
                 clean_w = ready & (mean_pn < 0.85)
 
-        # 2. Clean Difficult Precision Mastery (or Naive `(3L)^3` Surprise Solve!)
+        # 2. Clean Difficult Precision / Dragonfly Catch Mastery (using EXACT solve-tick target z* & geom!)
         sol_k = recent_solved_mask[: self.K] & clean_w
         if bool(sol_k.any()):
-            last_tgt_z = self.ring_target[idx[-1], :, 2]
+            sol_tgt_z = recent_solved_z[: self.K] if recent_solved_z is not None else self.ring_target[idx[-1], :, 2]
+            sol_geom_k = recent_solved_geom[: self.K] if recent_solved_geom is not None else w_geom_idx[: self.K]
             xy_span = torch.linalg.norm(qp[-1, :, 0:2] - qp[0, :, 0:2], dim=-1)
-            sol_score = last_tgt_z + 0.55 * xy_span + 0.35 * recent_solved_is_naive[: self.K].float()
+            sol_score = sol_tgt_z + 0.55 * xy_span + 0.35 * recent_solved_is_naive[: self.K].float()
             sol_score = torch.where(sol_k, sol_score, torch.full_like(sol_score, -1.0))
             w_s = int(torch.argmax(sol_score).item())
             sc_v = float(sol_score[w_s].item())
@@ -2217,23 +3147,67 @@ class GPUHighlightRecorder:
             )
             if sc_v > max(0.35, min_existing * 0.92):
                 is_nv = bool(recent_solved_is_naive[w_s].item())
-                g_nm = gnames[int(w_geom_idx[w_s].item())]
-                tag = "Naive (3L)^3 Surprise Solve" if is_nv else "Precision Target Mastery"
+                g_nm = gnames[int(sol_geom_k[w_s].item())]
+                tag = "Naive Surprise Catch" if is_nv else "Dragonfly Catch Mastery"
                 self._add_clip(
                     w_s,
                     "precision_mastery",
                     f"Step {steps_done/1e6:.1f}M: {tag} ({g_nm})",
-                    f"target_z*={float(last_tgt_z[w_s].item()):.2f}m | min_err={float(err[:, w_s].min().item())*100:.1f}cm | pain={float(mean_pn[w_s].item()):.2f}",
+                    f"caught_z*={float(sol_tgt_z[w_s].item()):.2f}m | min_err={float(err[:, w_s].min().item())*100:.1f}cm | pain={float(mean_pn[w_s].item()):.2f}",
                     score=sc_v,
                     steps_done=steps_done,
                 )
                 ready = (self.cooldown <= 0) & cont_ok
                 clean_w = ready & (mean_pn < 0.85)
 
-        # 3. Long-Distance Locomotion Sprint
+        # 3. Upright Bipedal Walking & General Locomotion Sprints
         if self.morph["arena_bound"] > 1e5 or self.nq >= 7:
             xy_disp = torch.linalg.norm(qp[-1, :, 0:2] - qp[0, :, 0:2], dim=-1)
-            loco_sc = torch.where(clean_w, xy_disp + 0.35 * tz.mean(dim=0), torch.zeros_like(xy_disp))
+            mean_tz = tz.mean(dim=0)
+            L_sp = float(self.morph["L_span"])
+            # 3a. Upright Bipedal Walk / Jog (`mean_topZ > 0.56 * L_span` AND `xy_disp > 0.50m`!)
+            up_mask = clean_w & (mean_tz > 0.56 * L_sp) & (xy_disp > 0.50)
+            if bool(up_mask.any()):
+                up_sc = torch.where(up_mask, xy_disp + 1.2 * mean_tz, torch.zeros_like(xy_disp))
+                w_u = int(torch.argmax(up_sc).item())
+                sc_u = float(up_sc[w_u].item())
+                if sc_u >= self.best_upright_walk * 0.92:
+                    self.best_upright_walk = max(self.best_upright_walk, sc_u)
+                    self._add_clip(
+                        w_u,
+                        "upright_bipedal_walk",
+                        f"Step {steps_done/1e6:.1f}M: Upright Bipedal Walk {float(xy_disp[w_u].item()):.2f}m",
+                        f"6.4s upright travel={float(xy_disp[w_u].item()):.2f}m | mean_topZ={float(mean_tz[w_u].item()):.2f}m | pain={float(mean_pn[w_u].item()):.2f}",
+                        score=sc_u,
+                        steps_done=steps_done,
+                    )
+                    ready = (self.cooldown <= 0) & cont_ok
+                    clean_w = ready & (mean_pn < 0.85)
+
+            # 3b. Face-Down Prone Recovery / Belly-Down Crawl (`grav_x[0] > 0.40` face-down start!)
+            gx_seq = self.ring_grav_x[idx]
+            started_prone = gx_seq[:16].mean(dim=0) > 0.40
+            prone_rec = clean_w & started_prone & ((tz[-20:].max(dim=0).values > 0.60 * L_sp) | ((gx_seq.mean(dim=0) > 0.35) & (xy_disp > 0.65)))
+            if bool(prone_rec.any()):
+                pr_sc = torch.where(prone_rec, tz.max(dim=0).values + 0.85 * xy_disp, torch.zeros_like(xy_disp))
+                w_pr = int(torch.argmax(pr_sc).item())
+                sc_pr = float(pr_sc[w_pr].item())
+                if sc_pr >= self.best_prone_score * 0.92:
+                    self.best_prone_score = max(self.best_prone_score, sc_pr)
+                    is_crawl = float(gx_seq[:, w_pr].mean().item()) > 0.35 and float(xy_disp[w_pr].item()) > 0.65
+                    ptag = "Belly-Down Prone Crawl" if is_crawl else "Face-Down Prone -> Stand Recovery"
+                    self._add_clip(
+                        w_pr,
+                        "prone_recovery_crawl",
+                        f"Step {steps_done/1e6:.1f}M: {ptag}",
+                        f"travel={float(xy_disp[w_pr].item()):.2f}m | peak_topZ={float(tz[:, w_pr].max().item()):.2f}m | pain={float(mean_pn[w_pr].item()):.2f}",
+                        score=sc_pr,
+                        steps_done=steps_done,
+                    )
+                    ready = (self.cooldown <= 0) & cont_ok
+                    clean_w = ready & (mean_pn < 0.85)
+
+            loco_sc = torch.where(clean_w, xy_disp + 0.35 * mean_tz, torch.zeros_like(xy_disp))
             w_l = int(torch.argmax(loco_sc).item())
             d_xy = float(xy_disp[w_l].item())
             if d_xy > max(0.55, self.best_loco_xy * 0.92) and bool(clean_w[w_l].item()):
@@ -2242,7 +3216,7 @@ class GPUHighlightRecorder:
                     w_l,
                     "locomotion_sprint",
                     f"Step {steps_done/1e6:.1f}M: Locomotion Travel {d_xy:.2f}m",
-                    f"6.4s travel={d_xy:.2f}m | mean_topZ={float(tz[:, w_l].mean().item()):.2f}m | pain={float(mean_pn[w_l].item()):.2f}",
+                    f"6.4s travel={d_xy:.2f}m | mean_topZ={float(mean_tz[w_l].item()):.2f}m | pain={float(mean_pn[w_l].item()):.2f}",
                     score=float(loco_sc[w_l].item()),
                     steps_done=steps_done,
                 )
@@ -2295,10 +3269,12 @@ class GPUHighlightRecorder:
         for idx_c, c in enumerate(ordered):
             qk = f"qpos_{idx_c:03d}"
             tk = f"target_{idx_c:03d}"
+            nk = f"next_target_{idx_c:03d}"
             pk = f"pt_{idx_c:03d}"
             bk = f"temp_{idx_c:03d}"
             bundle[qk] = c["qpos"]
             bundle[tk] = c["target"]
+            bundle[nk] = c.get("next_target", c["target"])
             bundle[pk] = c["pt"]
             bundle[bk] = c["temp"]
             meta_list.append(
@@ -2306,6 +3282,7 @@ class GPUHighlightRecorder:
                     "id": idx_c,
                     "key": qk,
                     "target_key": tk,
+                    "next_target_key": nk,
                     "pt_key": pk,
                     "temp_key": bk,
                     "category": c["category"],
@@ -2344,6 +3321,7 @@ class GPUHighlightRecorder:
                         "pinned": bool(m.get("pinned", False)),
                         "qpos": q_arr,
                         "target": b[m["target_key"]] if m.get("target_key") in b else np.zeros((n_f, 3), dtype=np.float32),
+                        "next_target": b[m["next_target_key"]] if m.get("next_target_key") in b else (b[m["target_key"]] if m.get("target_key") in b else np.zeros((n_f, 3), dtype=np.float32)),
                         "pt": b[m["pt_key"]] if m.get("pt_key") in b else np.zeros((n_f, 3), dtype=np.float32),
                         "temp": b[m["temp_key"]] if m.get("temp_key") in b else np.zeros(n_f, dtype=np.float32),
                     }
@@ -2374,29 +3352,39 @@ def plot_v5_dashboard(
         ax.set_facecolor("#161b26")
         ax.grid(True, alpha=0.22, linestyle="--")
 
-    # A. Immortal Height & Clean Solved Target Ceiling
-    axes[0, 0].plot(st_m, [r["peak_z_upd"] for r in history], color="#38bdf8", lw=1.9, label="Live Peak Z (m)")
-    axes[0, 0].plot(st_m, [r["max_z_ever"] for r in history], color="#facc15", ls="--", lw=1.8, label="Best Live Z (m)")
-    axes[0, 0].plot(st_m, [r["max_solved_z"] for r in history], color="#22c55e", lw=2.1, label="Max Clean Solved Z* (m)")
+    # A. Non-Adaptive Rulers: Clean Height, 68% Perch Bar `z68*` (m), & 68% Curved Flight Speed `v68*` (m/s)
+    axes[0, 0].plot(st_m, [r.get("clean_z_rec", r["peak_z_upd"]) for r in history], color="#38bdf8", lw=2.0, label="Clean Supported Z Record (m)")
+    axes[0, 0].plot(st_m, [r["max_solved_z"] for r in history], color="#22c55e", lw=2.0, label="Max Caught Z* (m)")
+    if "z68_star" in history[-1]:
+        axes[0, 0].plot(st_m, [r.get("z68_star", 0.2) for r in history], color="#facc15", ls="--", lw=1.9, label="Dragonfly 68% Perch Bar z68* (m)")
+        axes[0, 0].plot(st_m, [r.get("v68_star", 0.05) for r in history], color="#a78bfa", lw=1.9, label="Dragonfly 68% Speed v68* (m/s)")
     axes[0, 0].axhline(0.88 * L, color="#f472b6", ls=":", label=f"Standing Scale (0.88L={0.88*L:.2f}m)")
-    axes[0, 0].legend(fontsize=7.5)
-    axes[0, 0].set_title(f"A. {robot.upper()} Zero-Reset Height & Clean Solved Z*")
+    axes[0, 0].legend(fontsize=7.1)
+    axes[0, 0].set_title(f"A. {robot.upper()} Non-Adaptive Height & 68% Frontier Rulers")
     axes[0, 0].set_xlabel("GPU Physics Steps (Millions)")
 
-    # B. Tutor Continuous Competence, 270-Probe Grid Competence, & Dynamic Excitement Target c_target
-    axes[0, 1].plot(st_m, [r["emp_comp_pct"] for r in history], color="#22c55e", lw=2.0, label="Achieved Cont. Comp (%)")
-    axes[0, 1].plot(st_m, [r["grid_comp_pct"] for r in history], color="#38bdf8", lw=1.9, label="Fixed 270-Probe Grid (%)")
-    axes[0, 1].plot(st_m, [r["cur_target_c_pct"] for r in history], color="#f472b6", ls="--", lw=1.9, label="Dynamic Excitement Target (%)")
-    axes[0, 1].plot(st_m, [r["emp_solve_pct"] for r in history], color="#a3e635", ls=":", lw=1.6, label="Strict 1s-<4cm Solve (%)")
-    axes[0, 1].legend(fontsize=7.2)
-    axes[0, 1].set_title("B. Continuous-Precision Judge & Excitement Annealing")
+    # B. Dragonfly Thermostat (`~68%`) vs. Non-Adaptive Frozen 360-Probe Grid & 15% Naive Catch Rate
+    axes[0, 1].plot(st_m, [r["emp_comp_pct"] for r in history], color="#22c55e", lw=2.0, label="Online Dragonfly Comp (%) [Thermostat]")
+    axes[0, 1].plot(st_m, [r["grid_comp_pct"] for r in history], color="#38bdf8", lw=2.1, label="Frozen 360-Probe Grid (%) [Absolute]")
+    axes[0, 1].plot(st_m, [r["cur_target_c_pct"] for r in history], color="#f472b6", ls="--", lw=1.8, label="Excitement Setpoint c* (%)")
+    axes[0, 1].plot(st_m, [r.get("naive_solve_pct", r["emp_solve_pct"]) for r in history], color="#facc15", ls=":", lw=1.8, label="15% Dumb Naive Catch (%) [Absolute]")
+    axes[0, 1].legend(fontsize=7.0)
+    axes[0, 1].set_title("B. Online Dragonfly Thermostat vs. Non-Adaptive Rulers")
     axes[0, 1].set_xlabel("GPU Physics Steps (Millions)")
 
-    # C. Step Return, Adaptive Clock, & Highlight Clips Archived
-    axes[0, 2].plot(st_m, [r["mean_rew"] for r in history], color="#a78bfa", lw=2.1, label="Mean Step Reward")
-    axes[0, 2].plot(st_m, [r["mean_budget_s"] / 5.0 for r in history], color="#34d399", ls="--", lw=1.8, label="Mean Target Clock / 5 (s)")
-    axes[0, 2].legend(fontsize=8.0)
-    axes[0, 2].set_title("C. Step Return & Adaptive Expiration Clock")
+    # C. Affordance-Posture Graph Growth, Edges, & Origin-SCC Percolation (%)
+    if "graph_nodes" in history[-1]:
+        axes[0, 2].plot(st_m, [r.get("graph_nodes", 1) for r in history], color="#38bdf8", lw=2.0, label="Graph Macro-Nodes |V|")
+        axes[0, 2].plot(st_m, [r.get("scc_pct", 100.0) for r in history], color="#22c55e", lw=2.0, label="Origin-SCC Percolation (%)")
+        axes[0, 2].plot(st_m, [r.get("prone_nodes", 0) * 3.0 for r in history], color="#fb923c", ls="--", lw=1.7, label="Prone Nodes (x3)")
+        axes[0, 2].plot(st_m, [r.get("upright_nodes", 0) * 3.0 for r in history], color="#f472b6", ls=":", lw=1.8, label="Upright Nodes (x3)")
+        axes[0, 2].legend(fontsize=7.3)
+        axes[0, 2].set_title("C. Affordance State Graph & SCC Percolation")
+    else:
+        axes[0, 2].plot(st_m, [r["mean_rew"] for r in history], color="#a78bfa", lw=2.1, label="Mean Step Reward")
+        axes[0, 2].plot(st_m, [r["mean_budget_s"] / 5.0 for r in history], color="#34d399", ls="--", lw=1.8, label="Mean Target Clock / 5 (s)")
+        axes[0, 2].legend(fontsize=8.0)
+        axes[0, 2].set_title("C. Step Return & Adaptive Expiration Clock")
     axes[0, 2].set_xlabel("GPU Physics Steps (Millions)")
 
     # D. Normal Pain (Contact Overload + Joint-Stop Ligament Strain), Fatigue, & Boredom T
@@ -2434,7 +3422,7 @@ def plot_v5_dashboard(
     os.replace(tmp_png, out_dir / "training_curves.png")
 
 
-def evaluate_and_render_v5(
+def evaluate_and_render_v6(
     robot: str,
     model_ac: BoredomReheatingActorCritic,
     tutor: AdaptiveTutorAI,
@@ -2442,7 +3430,7 @@ def evaluate_and_render_v5(
     out_dir: Path,
     device: torch.device,
 ) -> list[dict[str, Any]]:
-    """Evaluate strictly from flat supine Birth `#0` (`0` teleports!) with v5 normal-pain nociception."""
+    """5 Non-Adaptive Physical Benchmarks: Stand Perch, Upright Curved Walk, Prone->Stand, Prone Curved Slalom Crawl, & Live Dragonfly Lure!"""
     env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=0.01, randomize_reset=False)
     L = float(morph["L_span"])
     r_bids = morph["robot_bids_list"]
@@ -2450,13 +3438,14 @@ def evaluate_and_render_v5(
     top_bid = int(env.model.body(env._top_body_name).id)
     root_bid = int(env.model.body(env._root_name).id)
     top_g = int(morph["top_geom_idx"])
-    ext_g = int(morph["ext_geom_idx"])
+    dt_step = float(env.model.opt.timestep * env.frame_skip)
 
     scenarios = [
-        {"name": "tutor_top_stand", "title": "1. Birth #0 -> Tutor Frontier Upright Balance (Head/Top Geom, Weak Neck)", "steps": 350, "forced_g": top_g, "chain": False, "tsucc": 0.48},
-        {"name": "tutor_chained_walk", "title": "2. Birth #0 -> Tutor Chained Multi-Target Progression (Top Geom)", "steps": 450, "forced_g": top_g, "chain": True, "tsucc": 0.58},
-        {"name": "tutor_distal_skill", "title": "3. Birth #0 -> Tutor Distal Surface/Interior Control (Hand/Foot)", "steps": 350, "forced_g": ext_g, "chain": True, "tsucc": 0.62},
-        {"name": "tutor_full_body_play", "title": "4. Continuous Zero-Reset Tutor-Guided Full-Body Play (20s, All 15 Geoms)", "steps": 500, "forced_g": None, "chain": True, "tsucc": None},
+        {"name": "birth_upright_stand", "title": "1. Supine Birth #0 -> Upright Bipedal Stand Perch Balance", "steps": 350, "mode": "stand", "prone_start": False},
+        {"name": "birth_curved_walk", "title": "2. Supine Birth #0 -> Upright Curved Dragonfly Arc Walk Pursuit", "steps": 450, "mode": "curved_walk", "prone_start": False},
+        {"name": "prone_recovery_stand", "title": "3. Face-Down Prone -> Autonomous Pushup/Roll Recovery to Upright Stand", "steps": 350, "mode": "stand", "prone_start": True},
+        {"name": "prone_curved_crawl", "title": "4. Face-Down Prone -> Belly-Down Curved Dragonfly Slalom Crawl", "steps": 380, "mode": "curved_crawl", "prone_start": True},
+        {"name": "live_dragonfly_lure", "title": "5. Closed-Loop Reactive Dragonfly Judge Lure (Catch -> Curved Dart / Perch / Blink!)", "steps": 450, "mode": "dragonfly_live", "prone_start": False},
     ]
 
     vid_dir = out_dir / "videos"
@@ -2467,35 +3456,85 @@ def evaluate_and_render_v5(
 
     for sc_idx, sc in enumerate(scenarios):
         obs, _ = env.reset(seed=42 + sc_idx)
-        rng = np.random.default_rng(400 + sc_idx)
+        if sc["prone_start"] and env._root_freejoint_name is not None:
+            qa = int(env.model.joint(env._root_freejoint_name).qposadr[0])
+            env.data.qpos[qa + 2] = 0.16
+            env.data.qpos[qa + 3 : qa + 7] = np.array([math.sqrt(0.5), 0.0, math.sqrt(0.5), 0.0])
+            env.data.qvel[:] = 0.0
+            for _ in range(80):
+                mujoco.mj_step(env.model, env.data)
+            env.data.qvel[:] = 0.0
+            mujoco.mj_forward(env.model, env.data)
+            obs = env._get_obs()
+
+        rng = np.random.default_rng(500 + sc_idx)
         fatigue_np = np.zeros(act_dim, dtype=np.float32)
         prev_bx = env.data.xpos[r_bids].copy()
         prev_bq = env.data.xquat[r_bids].copy()
         cp_cur, lp_cur = env.compute_normal_pain()
 
-        prop = tutor.propose_goal_cpu(
-            env, morph, fatigue_np, rng, device, forced_geom_idx=sc["forced_g"], target_succ=sc["tsucc"]
+        forced_g = (1 if sc["mode"] == "curved_crawl" else (None if sc["mode"] == "dragonfly_live" else top_g))
+        cur_g = tutor.propose_goal_cpu(
+            env, morph, fatigue_np, rng, device,
+            forced_geom_idx=forced_g,
+            target_succ=(TUTOR_V5_BASE_C if sc["mode"] == "dragonfly_live" else 0.55),
+            allow_moving=(sc["mode"] == "dragonfly_live"),
         )
-        link_idx, r_loc, is_surf, p1 = prop["link_idx"], prop["r_local"], prop["is_surface"], prop["p_world"]
-        g_dur = max(prop["dur_ticks"], 300 if not sc["chain"] else prop["dur_ticks"])
+        link_idx, r_loc, is_surf = cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"]
+        min_z = float(cur_g.get("min_z", 0.04))
+        p0_w = cur_g["p0_world"].copy()
+        p1_w = cur_g["p1_world"].copy()
+        p2_w = cur_g["p2_world"].copy()
+        is_dart = bool(cur_g["is_dart"])
+        g_dur = int(cur_g["dur_ticks"])
+        chain_streak = 0
+
+        rx0, ry0 = float(env.data.xpos[root_bid, 0]), float(env.data.xpos[root_bid, 1])
+        if sc["mode"] == "stand":
+            p_st = np.array([rx0 + 0.18 * L, ry0, 0.80 * L], dtype=np.float64)
+            p0_w, p1_w, p2_w, is_dart, g_dur = p_st.copy(), p_st.copy(), p_st.copy(), False, 350
+        elif sc["mode"] == "curved_walk":
+            # Stage A: rise to upright perch (0.78L); once z > 0.52L, launch smooth curved 3D walking arc!
+            p_st = np.array([rx0 + 0.18 * L, ry0, 0.78 * L], dtype=np.float64)
+            p0_w, p1_w, p2_w, is_dart, g_dur = p_st.copy(), p_st.copy(), p_st.copy(), False, 240
+        elif sc["mode"] == "curved_crawl":
+            # Smooth 1.5m curved S-arc at belly-down crawl height `z* = 0.23L`
+            p0_w = np.array([rx0 + 0.16 * L, ry0, 0.23 * L], dtype=np.float64)
+            p1_w = np.array([rx0 + 0.82 * L, ry0 + 0.42 * L, 0.24 * L], dtype=np.float64)
+            p2_w = np.array([rx0 + 1.48 * L, ry0 + 0.10 * L, 0.23 * L], dtype=np.float64)
+            is_dart, g_dur = True, 380
+
+        walk_arc_launched = False
         x0 = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
-        max_phi = -math.log(float(np.linalg.norm(p1 - x0)) / L + LOG_EPS)
-        last_ot_phi = max_phi
-        ot_used = 0
+        max_phi = -math.log(float(np.linalg.norm(p0_w - x0)) / L + LOG_EPS)
+        dart_err_ema = float(np.linalg.norm(p0_w - x0))
         pid_int = np.zeros(3, dtype=np.float32)
         stall, z_try, z_rem, quench_rem, T_cur = 0, np.zeros(Z_TRY_DIM, dtype=np.float32), 0, 0, 0.0
         g_t, fine_dwell = 0, 0
 
-        q_trace, t1_trace, pt_pos_trace, temp_trace = [], [], [], []
+        q_trace, t1_trace, tn_trace, v1_trace, pt_pos_trace, temp_trace = [], [], [], [], [], []
         z_top_hist, d_pos_hist, pain_hist = [], [], []
         air_ticks, solves_count = 0, 0
         xy0 = env.data.xpos[root_bid, :2].copy()
 
         for _ in range(sc["steps"]):
+            if sc["mode"] == "curved_walk" and (not walk_arc_launched) and float(env.data.xpos[top_bid, 2]) > 0.52 * L:
+                walk_arc_launched = True
+                cx, cy = float(env.data.xpos[root_bid, 0]), float(env.data.xpos[root_bid, 1])
+                p0_w = np.array([cx + 0.16 * L, cy, 0.78 * L], dtype=np.float64)
+                p1_w = np.array([cx + 0.78 * L, cy + 0.36 * L, 0.80 * L], dtype=np.float64)
+                p2_w = np.array([cx + 1.40 * L, cy + 0.12 * L, 0.78 * L], dtype=np.float64)
+                is_dart, g_t, g_dur = True, 0, 280
+                dart_err_ema = 0.05 * L
+
+            p_now, v_now, p_prev = evaluate_bezier_dragonfly_cpu(p0_w, p1_w, p2_w, g_t, g_dur, is_dart, dt_step)
+            p_now[2] = float(np.clip(p_now[2], min_z, 1.55 * L))
             rem_f = max(0.0, 1.0 - g_t / max(1.0, float(g_dur)))
-            feat, d_pos, d_phase, dp_ego_np, _ = build_v5_input_cpu(
-                env, morph, obs, fatigue_np, cp_cur, lp_cur, prev_bx, prev_bq, link_idx, r_loc, is_surf,
-                p1, pid_int, max_phi, T_cur, z_try, rem_f, device,
+
+            feat, d_pos, d_phase, dp_ego_np, _ = build_v6_input_cpu(
+                env, morph, obs, fatigue_np, cp_cur, lp_cur, prev_bx, prev_bq,
+                link_idx, r_loc, is_surf, p_now, v_now, p_prev, False,
+                pid_int, max_phi, T_cur, z_try, rem_f, device, is_dart=is_dart,
             )
             prev_bx = env.data.xpos[r_bids].copy()
             prev_bq = env.data.xquat[r_bids].copy()
@@ -2505,25 +3544,24 @@ def evaluate_and_render_v5(
             cp_cur, lp_cur = env.compute_normal_pain()
             fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
             pid_int = update_pid_integral_cpu(pid_int, dp_ego_np)
+            dart_err_ema = 0.85 * dart_err_ema + 0.15 * d_pos
 
             phi_now = -math.log(d_phase / L + LOG_EPS)
-            if phi_now > max_phi + 0.015 or d_phase <= 0.040 * L:
+            if phi_now > max_phi + 0.015 or d_phase <= (0.10 * L if is_dart else 0.042 * L):
                 stall = 0
                 quench_rem = 0
             else:
                 stall += 1
             max_phi = max(max_phi, phi_now)
-            if ot_used < MAX_OVERTIMES and (max_phi - last_ot_phi) >= OVERTIME_MIN_GAIN and (g_dur - g_t) < 100:
-                g_dur += OVERTIME_TICKS
-                ot_used += 1
-                last_ot_phi = max_phi
 
             z_try, z_rem, quench_rem, T_cur = step_basin_hopping_levy_cpu(
                 stall, d_phase, L, z_try, z_rem, quench_rem, rng
             )
 
             q_trace.append(env.data.qpos.astype(np.float32).copy())
-            t1_trace.append(p1.astype(np.float32).copy())
+            t1_trace.append(p_now.astype(np.float32).copy())
+            tn_trace.append((p2_w if is_dart else p_now).astype(np.float32).copy())
+            v1_trace.append(v_now.astype(np.float32).copy())
             pt_pos_trace.append(active_point_world_cpu(env.data, r_bids, link_idx, r_loc).astype(np.float32).copy())
             temp_trace.append(np.float32(T_cur))
 
@@ -2533,22 +3571,34 @@ def evaluate_and_render_v5(
             if int(info["observer"]["active_contacts"]) == 0:
                 air_ticks += 1
 
-            fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L and (cp_cur + lp_cur) <= 0.65) else 0
             g_t += 1
+            comf_ok = (cp_cur + lp_cur) <= 0.68
+            if is_dart:
+                caught_now = (g_t >= int(0.65 * g_dur)) and (d_pos <= 0.062 * L) and (dart_err_ema <= 0.072 * L) and comf_ok
+            else:
+                fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L and comf_ok) else 0
+                caught_now = fine_dwell >= SOLVE_DWELL_TICKS
 
-            if sc["chain"] and (fine_dwell >= SOLVE_DWELL_TICKS or g_t >= g_dur):
-                if fine_dwell >= SOLVE_DWELL_TICKS:
+            if sc["mode"] == "dragonfly_live" and (caught_now or g_t >= g_dur):
+                if caught_now:
                     solves_count += 1
-                prop = tutor.propose_goal_cpu(
-                    env, morph, fatigue_np, rng, device, forced_geom_idx=sc["forced_g"], target_succ=sc["tsucc"]
+                keep_c = cur_g if (caught_now and chain_streak < 3 and rng.random() < 0.55) else None
+                chain_streak = (chain_streak + 1) if keep_c is not None else 0
+                cur_g = tutor.propose_goal_cpu(
+                    env, morph, fatigue_np, rng, device,
+                    target_succ=TUTOR_V5_BASE_C, allow_moving=True, keep_current=keep_c,
                 )
-                link_idx, r_loc, is_surf, p1 = prop["link_idx"], prop["r_local"], prop["is_surface"], prop["p_world"]
-                g_dur = prop["dur_ticks"]
+                link_idx, r_loc, is_surf = cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"]
+                min_z = float(cur_g.get("min_z", 0.04))
+                p0_w, p1_w, p2_w = cur_g["p0_world"].copy(), cur_g["p1_world"].copy(), cur_g["p2_world"].copy()
+                is_dart, g_dur = bool(cur_g["is_dart"]), int(cur_g["dur_ticks"])
                 x0 = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
-                max_phi = -math.log(float(np.linalg.norm(p1 - x0)) / L + LOG_EPS)
-                last_ot_phi, ot_used = max_phi, 0
+                max_phi = -math.log(float(np.linalg.norm(p0_w - x0)) / L + LOG_EPS)
+                dart_err_ema = float(np.linalg.norm(p0_w - x0))
                 pid_int[:] = 0.0
                 stall, z_try[:], z_rem, quench_rem, T_cur, g_t, fine_dwell = 0, 0.0, 0, 0, 0.0, 0, 0
+            elif sc["mode"] != "dragonfly_live" and caught_now and g_t == SOLVE_DWELL_TICKS:
+                solves_count += 1
 
         xy_disp = float(np.linalg.norm(env.data.xpos[root_bid, :2] - xy0))
         final_err_cm = float(np.mean(d_pos_hist[-20:])) * 100.0
@@ -2571,7 +3621,11 @@ def evaluate_and_render_v5(
             cam.lookat[1] = float(d_vis.xpos[root_bid, 1])
             cam.lookat[2] = max(0.24, min(0.76, float(d_vis.xpos[top_bid, 2]) * 0.50))
             renderer.update_scene(d_vis, camera=cam)
-            _add_3d_target_markers(renderer.scene, pt_pos_trace[t_i], t1_trace[t_i], boredom_temp=float(temp_trace[t_i]))
+            nxt_draw = tn_trace[t_i] if float(np.linalg.norm(tn_trace[t_i] - t1_trace[t_i])) > 0.04 else None
+            _add_3d_target_markers(
+                renderer.scene, pt_pos_trace[t_i], t1_trace[t_i],
+                boredom_temp=float(temp_trace[t_i]), next_target_pos=nxt_draw, target_vel=v1_trace[t_i],
+            )
             frames.append(renderer.render().copy())
         renderer.close()
 
@@ -2605,15 +3659,18 @@ def evaluate_and_render_v5(
         dh = ImageDraw.Draw(hdr)
         sub_txt = (
             f"peak_topZ={max(z_top_hist):.2f}m | final_topZ={np.mean(z_top_hist[-20:]):.2f}m | "
-            f"best_err={min_err_cm:.1f}cm | solves={solves_count} | xy={xy_disp:.2f}m | pain={mean_pn:.2f}"
+            f"best_err={min_err_cm:.1f}cm | catches={solves_count} | xy={xy_disp:.2f}m | pain={mean_pn:.2f}"
         )
         dh.text((10, 4), sc["title"], fill=(240, 246, 255))
         dh.text((10, 23), sub_txt, fill=(134, 239, 172))
         strip_rows.append(np.concatenate([np.asarray(hdr), row_strip], axis=0))
 
-        qk, tk, pk, bk = f"qpos_{sc_idx:02d}", f"target_{sc_idx:02d}", f"pt_{sc_idx:02d}", f"temp_{sc_idx:02d}"
+        qk, tk, nk, pk, bk = (
+            f"qpos_{sc_idx:02d}", f"target_{sc_idx:02d}", f"next_target_{sc_idx:02d}", f"pt_{sc_idx:02d}", f"temp_{sc_idx:02d}"
+        )
         npz_bundle[qk] = np.stack(q_trace, axis=0)
         npz_bundle[tk] = np.stack(t1_trace, axis=0)
+        npz_bundle[nk] = np.stack(tn_trace, axis=0)
         npz_bundle[pk] = np.stack(pt_pos_trace, axis=0)
         npz_bundle[bk] = np.array(temp_trace, dtype=np.float32)
         results.append(
@@ -2621,6 +3678,7 @@ def evaluate_and_render_v5(
                 "id": sc_idx,
                 "key": qk,
                 "target_key": tk,
+                "next_target_key": nk,
                 "pt_key": pk,
                 "temp_key": bk,
                 "category": sc["name"],
@@ -2637,7 +3695,7 @@ def evaluate_and_render_v5(
                 "mp4": str(mp4_path),
             }
         )
-        print(f"  [EVAL 0-TELEPORT] {sc['title']}\n      {sub_txt}", flush=True)
+        print(f"  [EVAL v6] {sc['title']}\n      {sub_txt}", flush=True)
 
     env.close()
     npz_bundle["metadata_json"] = np.array(json.dumps(results))
@@ -2647,7 +3705,7 @@ def evaluate_and_render_v5(
 
 
 # ----------------------------------------------------------------------
-# 6. Zero-Reset Immortal Coordinate Recentering & Main GPU Training Loop
+# 6. Zero-Reset Immortal Coordinate Recentering & Main GPU Training Loop (`v6`)
 # ----------------------------------------------------------------------
 
 @torch.no_grad()
@@ -2657,6 +3715,8 @@ def recenter_far_immortal_worlds_gpu(
     prev_body_xpos: torch.Tensor,
     cur_body_xpos: torch.Tensor,
     recorder: GPUHighlightRecorder | None = None,
+    w_next_target_world: torch.Tensor | None = None,
+    extra_world_pts: tuple[torch.Tensor, ...] = (),
     radius: float = RECENTER_DIST,
 ) -> int:
     """Translation-invariant `(x, y)` shift on infinite open floor (`0` change to velocities, contacts, or sensors!)."""
@@ -2670,6 +3730,10 @@ def recenter_far_immortal_worlds_gpu(
     shift_xy = env.qpos[f_ids, 0:2].clone()
     env.qpos[f_ids, 0:2] -= shift_xy
     w_target_world[f_ids, 0:2] -= shift_xy
+    if w_next_target_world is not None:
+        w_next_target_world[f_ids, 0:2] -= shift_xy
+    for pt_t in extra_world_pts:
+        pt_t[f_ids, 0:2] -= shift_xy
     prev_body_xpos[f_ids, :, 0:2] -= shift_xy.unsqueeze(1)
     cur_body_xpos[f_ids, :, 0:2] -= shift_xy.unsqueeze(1)
     if recorder is not None:
@@ -2689,9 +3753,26 @@ def _atomic_save_checkpoint(ckpt: dict[str, Any], path: Path) -> None:
     os.replace(tmp_path, path)
 
 
+def _compute_bout_idle_phi_gpu(
+    x_pt0: torch.Tensor,
+    p0_w: torch.Tensor,
+    p1_w: torch.Tensor,
+    p2_w: torch.Tensor,
+    L: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Idle baseline log-precision `phi_idle` (if robot stayed motionless at `x_pt0`) & horizontal excursion `d0_xy`."""
+    d_p1 = torch.linalg.norm(p1_w - x_pt0, dim=-1)
+    d_p2 = torch.linalg.norm(p2_w - x_pt0, dim=-1)
+    d_idle = torch.maximum(0.5 * (d_p1 + d_p2), d_p2)
+    phi_idle = -torch.log(d_idle / L + LOG_EPS)
+    d0_xy = torch.linalg.norm(p2_w[:, :2] - x_pt0[:, :2], dim=-1)
+    return phi_idle, d0_xy
+
+
 def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
+    rng_cpu = np.random.default_rng(args.seed)
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
     env = UniversalMjWarpEnv(
@@ -2702,6 +3783,7 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
         device=str(device),
     )
     N = env.num_envs
+    dt_step = float(env.model.opt.timestep * env.frame_skip)
     morph = introspect_morphology(env)
     K, G, L = morph["K"], morph["G"], morph["L_span"]
     r_bids = morph["robot_bids"]
@@ -2710,10 +3792,10 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     highlights_path = out_dir / "highlights.npz"
 
-    tutor = AdaptiveTutorAI(morph, device=device)
-    recorder = GPUHighlightRecorder(args.robot, env.nq, N, morph, device=device)
+    tutor = AdaptiveTutorAI(morph, device=device, use_vel=True)
+    graph = AffordanceTransitionGraph(env, morph, max_nodes=160, protected_worlds=32)
+    recorder = GPUHighlightRecorder(args.robot, env.nq, N, morph, device=device, max_clips=48)
 
-    # Birth `#0` happens ONCE at `t = 0` — zero arbitrary episode resets thereafter!
     obs = env.reset_all(q_jitter=0.03)
     c_pain0, l_pain0 = env.compute_normal_pain()
     fatigue = torch.zeros((N, env.act_dim), dtype=torch.float32, device=device)
@@ -2727,11 +3809,32 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
     w_r_local = torch.zeros((N, 3), dtype=torch.float32, device=device)
     w_is_surf = torch.zeros(N, dtype=torch.bool, device=device)
     w_is_naive = torch.zeros(N, dtype=torch.bool, device=device)
-    w_target_world = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_min_z = torch.full((N,), float(morph["z_floor"]) + 0.02, dtype=torch.float32, device=device)
+
+    w_bez_p0 = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_bez_p1 = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_bez_p2 = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_is_dart = torch.zeros(N, dtype=torch.bool, device=device)
+    w_alpha_bout = torch.full((N,), 0.25 * L, dtype=torch.float32, device=device)
+    w_chain_streak = torch.zeros(N, dtype=torch.long, device=device)
+
+    w_rel_p0_start = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_rel_p1_start = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_rel_p2_start = torch.zeros((N, 3), dtype=torch.float32, device=device)
+
+    w_has_next_flash = torch.zeros(N, dtype=torch.bool, device=device)
+    w_next_geom_idx = torch.zeros(N, dtype=torch.long, device=device)
+    w_next_link_idx = torch.zeros(N, dtype=torch.long, device=device)
+    w_next_r_local = torch.zeros((N, 3), dtype=torch.float32, device=device)
+    w_next_is_surf = torch.zeros(N, dtype=torch.bool, device=device)
+    w_next_target_world = torch.zeros((N, 3), dtype=torch.float32, device=device)
+
+    w_start_node = torch.zeros(N, dtype=torch.long, device=device)
     w_goal_dur = torch.full((N,), 200, dtype=torch.long, device=device)
     w_pred_succ = torch.full((N,), 0.65, dtype=torch.float32, device=device)
     w_judge_x0 = torch.zeros((N, tutor.j_dim), dtype=torch.float32, device=device)
     w_d0_xy = torch.zeros(N, dtype=torch.float32, device=device)
+    w_dart_err_ema = torch.full((N,), 0.20 * L, dtype=torch.float32, device=device)
 
     w_pid_int = torch.zeros((N, 3), dtype=torch.float32, device=device)
     w_stall_steps = torch.zeros(N, dtype=torch.long, device=device)
@@ -2747,24 +3850,29 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
     all_wids = torch.arange(N, device=device)
     tutor.assign_goals_for_worlds(
         env, all_wids, fatigue, w_geom_idx, w_link_idx, w_r_local, w_is_surf,
-        w_target_world, w_goal_dur, w_pred_succ, w_judge_x0, w_is_naive,
+        w_bez_p0, w_bez_p1, w_bez_p2, w_is_dart, w_goal_dur, w_pred_succ, w_judge_x0, w_alpha_bout,
+        w_is_naive, w_min_z, w_rel_p0_start, w_rel_p1_start, w_rel_p2_start,
+        w_has_next_flash, w_next_geom_idx, w_next_link_idx, w_next_r_local, w_next_is_surf, w_next_target_world,
+    )
+    w_target_world, w_target_vel_world, w_preview_world = evaluate_bezier_dragonfly_gpu(
+        w_bez_p0, w_bez_p1, w_bez_p2, goal_steps, w_goal_dur, w_is_dart, dt_step, w_has_next_flash, w_next_target_world
     )
     x_pt0 = active_point_world_gpu(cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local)
-    d0 = torch.linalg.norm(w_target_world - x_pt0, dim=-1)
-    w_d0_xy = torch.linalg.norm(w_target_world[:, :2] - x_pt0[:, :2], dim=-1)
-    w_phi0 = -torch.log(d0 / L + LOG_EPS)
-    w_max_phi = w_phi0.clone()
-    w_hold_phi_ema = w_phi0.clone()
-    w_last_ot_phi = w_phi0.clone()
+    w_phi0, w_d0_xy = _compute_bout_idle_phi_gpu(x_pt0, w_bez_p0, w_bez_p1, w_bez_p2, L)
+    w_dart_err_ema = torch.linalg.norm(w_target_world - x_pt0, dim=-1)
+    w_max_phi = -torch.log(w_dart_err_ema / L + LOG_EPS)
+    w_hold_phi_ema = w_max_phi.clone()
+    w_last_ot_phi = w_max_phi.clone()
 
-    cur_in, _, _, dp_ego0, _ = build_v5_input_gpu(
+    cur_in, _, _, dp_ego0, _ = build_v6_input_gpu(
         env, morph, obs, fatigue, c_pain0, l_pain0, prev_body_xpos, prev_body_xquat, cur_body_xpos, cur_body_xquat,
-        w_link_idx, w_r_local, w_is_surf, w_target_world, w_pid_int, w_max_phi, w_T_bored, w_z_try,
-        torch.ones(N, device=device),
+        w_link_idx, w_r_local, w_is_surf, w_target_world, w_target_vel_world, w_preview_world, w_has_next_flash,
+        w_pid_int, w_max_phi, w_T_bored, w_z_try, torch.ones(N, device=device), is_dart=w_is_dart,
     )
     in_dim = int(cur_in.shape[-1])
 
     ac = BoredomReheatingActorCritic(in_dim, env.act_dim, z_dim=Z_TRY_DIM).to(device)
+    graph.seed_origin_node(env, obs, fatigue, tutor, ac)
     lr = float(args.lr)
     optimizer = torch.optim.Adam(ac.parameters(), lr=lr, eps=1e-5)
 
@@ -2773,9 +3881,10 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
     history: list[dict[str, float]] = []
     max_top_z_ever = 0.0
     ema_emp_solve = 0.45
-    ema_emp_comp = 0.55
-    ema_pred_comp = 0.55
-    ema_budget_s = 10.0
+    ema_emp_comp = 0.65
+    ema_pred_comp = 0.65
+    ema_naive_solve = 0.05
+    ema_budget_s = 6.0
 
     if args.resume and Path(args.resume).exists():
         r_ckpt = torch.load(args.resume, map_location=device, weights_only=False)
@@ -2787,6 +3896,8 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
             pg["lr"] = lr
         if "tutor" in r_ckpt:
             tutor.load_state(r_ckpt["tutor"])
+        if "graph" in r_ckpt:
+            graph.load_state(r_ckpt["graph"])
         recorder.load_existing(highlights_path)
         if "live_worlds" in r_ckpt and r_ckpt["live_worlds"]["qpos"].shape[0] == N:
             lw = r_ckpt["live_worlds"]
@@ -2804,24 +3915,30 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
         steps_prev = int(r_ckpt.get("steps", 0))
         start_upd = (steps_prev // (N * H)) + 1
         max_top_z_ever = float(r_ckpt.get("max_top_z_ever", 0.0))
+        w_start_node, _ = graph.nearest_nodes_gpu(env, all_wids, obs, fatigue, tutor, ac)
         tutor.assign_goals_for_worlds(
             env, all_wids, fatigue, w_geom_idx, w_link_idx, w_r_local, w_is_surf,
-            w_target_world, w_goal_dur, w_pred_succ, w_judge_x0, w_is_naive,
+            w_bez_p0, w_bez_p1, w_bez_p2, w_is_dart, w_goal_dur, w_pred_succ, w_judge_x0, w_alpha_bout,
+            w_is_naive, w_min_z, w_rel_p0_start, w_rel_p1_start, w_rel_p2_start,
+            w_has_next_flash, w_next_geom_idx, w_next_link_idx, w_next_r_local, w_next_is_surf, w_next_target_world,
+            graph=graph, w_cur_node=w_start_node, rng_cpu=rng_cpu,
+        )
+        w_target_world, w_target_vel_world, w_preview_world = evaluate_bezier_dragonfly_gpu(
+            w_bez_p0, w_bez_p1, w_bez_p2, goal_steps, w_goal_dur, w_is_dart, dt_step, w_has_next_flash, w_next_target_world
         )
         x_pt0 = active_point_world_gpu(cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local)
-        d0 = torch.linalg.norm(w_target_world - x_pt0, dim=-1)
-        w_d0_xy = torch.linalg.norm(w_target_world[:, :2] - x_pt0[:, :2], dim=-1)
-        w_phi0 = -torch.log(d0 / L + LOG_EPS)
-        w_max_phi = w_phi0.clone()
-        w_hold_phi_ema = w_phi0.clone()
-        w_last_ot_phi = w_phi0.clone()
-        cur_in, _, _, dp_ego0, _ = build_v5_input_gpu(
+        w_phi0, w_d0_xy = _compute_bout_idle_phi_gpu(x_pt0, w_bez_p0, w_bez_p1, w_bez_p2, L)
+        w_dart_err_ema = torch.linalg.norm(w_target_world - x_pt0, dim=-1)
+        w_max_phi = -torch.log(w_dart_err_ema / L + LOG_EPS)
+        w_hold_phi_ema = w_max_phi.clone()
+        w_last_ot_phi = w_max_phi.clone()
+        cur_in, _, _, dp_ego0, _ = build_v6_input_gpu(
             env, morph, obs, fatigue, c_pain0, l_pain0, prev_body_xpos, prev_body_xquat, cur_body_xpos, cur_body_xquat,
-            w_link_idx, w_r_local, w_is_surf, w_target_world, w_pid_int, w_max_phi, w_T_bored, w_z_try,
-            torch.ones(N, device=device),
+            w_link_idx, w_r_local, w_is_surf, w_target_world, w_target_vel_world, w_preview_world, w_has_next_flash,
+            w_pid_int, w_max_phi, w_T_bored, w_z_try, torch.ones(N, device=device), is_dart=w_is_dart,
         )
         print(
-            f"Resumed immortal v5 world state, Tutor AI, & {len(recorder.clips)} highlight clips from {args.resume} at step {steps_prev:,}",
+            f"Resumed v6 Dragonfly Judge, Affordance Graph (|V|={graph.num_nodes}), & {len(recorder.clips)} highlights at step {steps_prev:,}",
             flush=True,
         )
 
@@ -2840,14 +3957,16 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
     steps_at_launch = (start_upd - 1) * N * H
 
     print(
-        f"Training v5 Immortal Continuous-Point Tutor–Solver GPU-PPO ({args.robot}) on {device}\n"
-        f"  N={N} zero-reset worlds | K={K} rigid bodies | G={G} physical collision geoms | L_span={L:.3f}m\n"
-        f"  Normal Pain: ON (Newtonian Contact Overload + Static/Dynamic Joint-Stop Ligament Nociceptors)\n"
-        f"  Tutor v5: Continuous-Precision Judge + Dynamic Excitement Annealing (0.68->0.28) + 15% Naive (3L)^3\n"
+        f"Training v6 Closed-Loop Reactive 'Dragonfly Judge' + Affordance-Graph GPU-PPO ({args.robot}) on {device}\n"
+        f"  N={N} worlds (85% continuous + 12% Skew-Fit/Gap-Bridge Graph Branching + 3% Floor-Cleared SO(3) Cat-Drop)\n"
+        f"  Dragonfly Lure: 1D Judge Bisection (J=c*) over Perches, 2nd-Order Curved Darts, & Seamless Catch Chaining (0 speed distributions!)\n"
+        f"  Non-Adaptive Rulers: Frozen 360-Probe Grid + 68% Frontier z68* (m) / v68* (m/s) + 15% Dumb Naive Explorer\n"
         f"  Live 3D Highlights: Auto-recording to {highlights_path}\n"
         f"  in_dim={in_dim} -> act_dim={env.act_dim} | updates={start_upd}..{total_updates} ({args.total_steps/1e6:.1f}M steps)",
         flush=True,
     )
+
+    ab_lim = float(morph["arena_bound"])
 
     for upd in range(start_upd, total_updates + 1):
         peak_z_upd_t = torch.zeros((), dtype=torch.float32, device=device)
@@ -2857,6 +3976,8 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
         bored_acc_t = torch.zeros((), dtype=torch.float32, device=device)
         recent_solved_mask = torch.zeros(N, dtype=torch.bool, device=device)
         recent_solved_naive = torch.zeros(N, dtype=torch.bool, device=device)
+        recent_solved_z = torch.zeros(N, dtype=torch.float32, device=device)
+        recent_solved_geom = torch.zeros(N, dtype=torch.long, device=device)
 
         done_jx_b: list[torch.Tensor] = []
         done_geom_b: list[torch.Tensor] = []
@@ -2868,6 +3989,8 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
         done_pred_b: list[torch.Tensor] = []
         done_dur_b: list[torch.Tensor] = []
         done_naive_b: list[torch.Tensor] = []
+        done_alpha_b: list[torch.Tensor] = []
+        done_dart_b: list[torch.Tensor] = []
 
         with torch.no_grad():
             ac.obs_rms.update(cur_in[::4, : ac.base_dim])
@@ -2890,35 +4013,47 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 cur_body_xpos = env.xpos[:, r_bids].clone()
                 cur_body_xquat = env.xquat[:, r_bids].clone()
 
-                if morph["arena_bound"] > 1e5:
+                if ab_lim > 1e5:
                     n_rec = recenter_far_immortal_worlds_gpu(
-                        env, w_target_world, prev_body_xpos, cur_body_xpos, recorder=recorder
+                        env, w_bez_p0, prev_body_xpos, cur_body_xpos,
+                        recorder=recorder, w_next_target_world=w_next_target_world,
+                        extra_world_pts=(w_bez_p1, w_bez_p2),
                     )
                     if n_rec > 0:
                         cur_body_xpos = env.xpos[:, r_bids].clone()
                         cur_body_xquat = env.xquat[:, r_bids].clone()
 
+                # Evaluate Dragonfly Quadratic Bézier Curve `(p*(t), v*(t), p_preview*(t))`
+                w_target_world, w_target_vel_world, w_preview_world = evaluate_bezier_dragonfly_gpu(
+                    w_bez_p0, w_bez_p1, w_bez_p2, goal_steps, w_goal_dur, w_is_dart, dt_step,
+                    w_has_next_flash, w_next_target_world,
+                )
+
                 x_pt_now = active_point_world_gpu(cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local)
                 prev_x_pt = active_point_world_gpu(prev_body_xpos, prev_body_xquat, w_link_idx, w_r_local)
                 dx_1step = x_pt_now - prev_x_pt
+                dx_rel_1step = dx_1step - w_target_vel_world * dt_step
                 d_pos = torch.linalg.norm(w_target_world - x_pt_now, dim=-1)
-                d_phase = torch.hypot(d_pos, 2.0 * torch.linalg.norm(dx_1step, dim=-1))
+                base_br = torch.where(w_is_dart, torch.full_like(d_pos, 0.65), torch.full_like(d_pos, 2.0))
+                brake_sc = torch.where(w_has_next_flash, torch.full_like(d_pos, 0.30), base_br)
+                d_phase = torch.hypot(d_pos, brake_sc * torch.linalg.norm(dx_rel_1step, dim=-1))
+                w_dart_err_ema = 0.85 * w_dart_err_ema + 0.15 * d_pos
 
                 phi_t = -torch.log(d_phase / L + LOG_EPS)
-                # Comfort gate: resting body weight on an overloaded/buckled joint cannot farm hold reward or solves!
                 comfort_gate = torch.exp(-0.85 * tot_norm_pain)
-                comfortable = (tot_norm_pain <= 0.65) & (~bad)
+                comfortable = (tot_norm_pain <= 0.68) & (~bad)
 
-                # 1. First-Time Closer-Distance Record Achievement (`>= 0`, comfort-gated)
                 record_gain = torch.clamp(phi_t - w_max_phi, min=0.0, max=2.5) * comfort_gate
-                in_fine_zone = (d_phase <= 0.040 * L) & comfortable
+                fine_thresh = torch.where(w_is_dart, torch.full_like(d_phase, 0.09 * L), torch.full_like(d_phase, 0.042 * L))
+                in_fine_zone = (d_phase <= fine_thresh) & comfortable
                 improved = ((phi_t > w_max_phi + 0.015) & (tot_norm_pain <= 1.25)) | in_fine_zone
                 w_max_phi = torch.where(tot_norm_pain <= 1.25, torch.maximum(w_max_phi, phi_t), w_max_phi)
                 w_hold_phi_ema = 0.88 * w_hold_phi_ema + 0.12 * (phi_t * comfort_gate)
                 w_stall_steps = torch.where(improved, torch.zeros_like(w_stall_steps), w_stall_steps + 1)
                 w_quench_rem = torch.where(improved, torch.zeros_like(w_quench_rem), w_quench_rem)
 
-                near_deadline = (w_goal_dur - goal_steps) < 100
+                # Breakthrough Overtime applies ONLY to stationary Perch climbs (`~w_is_dart`) so missed Darts blink promptly!
+                near_deadline = (~w_is_dart) & ((w_goal_dur - goal_steps) < 100)
                 can_overtime = (
                     near_deadline
                     & (overtimes_used < MAX_OVERTIMES)
@@ -2930,36 +4065,60 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                     overtimes_used = torch.where(can_overtime, overtimes_used + 1, overtimes_used)
                     w_last_ot_phi = torch.where(can_overtime, w_max_phi, w_last_ot_phi)
 
-                # 2. Comfort-Gated Boredom-Habituated Log-Well Hold Reward
                 habituation = torch.where(
                     in_fine_zone, torch.ones_like(phi_t), torch.exp(-w_stall_steps.float() / 35.0)
                 )
                 r_achieve = 3.2 * record_gain
                 r_well = 0.38 * torch.clamp(phi_t, 0.0, 6.91) * habituation * comfort_gate
 
-                # 3. Basin-Hopping (`Hot Lévy Macro-Kick -> 2.0s Cold PID Quench`)
                 w_T_bored = step_basin_hopping_levy_gpu(w_stall_steps, d_phase, L, w_z_try, w_z_rem, w_quench_rem)
                 bored_acc_t += w_T_bored.mean()
 
                 top_z_now = env.xpos[:, env._top_body_id, 2]
-                peak_z_upd_t = torch.maximum(peak_z_upd_t, top_z_now.max())
+                peak_z_upd_t = torch.maximum(peak_z_upd_t, top_z_now[: graph.protected_worlds].max())
 
-                # Record 3D trajectory frame into `64`-world highlight ring buffer BEFORE goal reset!
-                recorder.record_step(env, w_target_world, x_pt_now, w_T_bored, top_z_now, tot_norm_pain, d_pos, bad=bad)
-
-                rem_next = torch.clamp(1.0 - goal_steps.float() / w_goal_dur.float(), 0.0, 1.0)
-                next_in_same_goal, _, _, _, _ = build_v5_input_gpu(
-                    env, morph, obs_next, fatigue, c_pain, l_pain, prev_body_xpos, prev_body_xquat,
-                    cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local, w_is_surf, w_target_world,
-                    w_pid_int, w_max_phi, w_T_bored, w_z_try, rem_next,
+                vis_next_t = torch.where(w_is_dart.unsqueeze(-1), w_bez_p2, w_next_target_world)
+                vis_has_next = w_has_next_flash | w_is_dart
+                recorder.record_step(
+                    env, w_target_world, x_pt_now, w_T_bored, top_z_now, tot_norm_pain, d_pos,
+                    bad=bad, w_next_target_world=vis_next_t, w_has_next_flash=vis_has_next,
                 )
 
-                in_solve_hold = (d_phase <= SOLVE_TOL_FRAC * L) & comfortable
-                fine_dwell = torch.where(in_solve_hold, fine_dwell + 1, torch.zeros_like(fine_dwell))
-                goal_solved = fine_dwell >= SOLVE_DWELL_TICKS
+                rem_next = torch.clamp(1.0 - goal_steps.float() / w_goal_dur.float(), 0.0, 1.0)
+                next_in_same_goal, _, _, _, _ = build_v6_input_gpu(
+                    env, morph, obs_next, fatigue, c_pain, l_pain, prev_body_xpos, prev_body_xquat,
+                    cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local, w_is_surf, w_target_world,
+                    w_target_vel_world, w_preview_world, w_has_next_flash,
+                    w_pid_int, w_max_phi, w_T_bored, w_z_try, rem_next, is_dart=w_is_dart,
+                )
+
+                # A. Graph Stage-1 Fast-Flash 0-Dwell Pass-Through!
+                flash_hit = w_has_next_flash & (d_pos <= FLASH_PASS_FRAC * L) & (tot_norm_pain <= 0.85) & (~bad)
+
+                # B. Dragonfly Catch Criterion:
+                #    - Perch (`~w_is_dart`): quiet 1.0s low-pain hold (`d_phase <= 0.035 L` for 25 ticks)
+                #    - Curved Flight Dart (`w_is_dart`): followed >= 65% of flight arc within `dart_err_ema <= 0.072 L` & `d_pos <= 0.062 L`!
+                in_perch_hold = (~w_is_dart) & (~w_has_next_flash) & (d_phase <= SOLVE_TOL_FRAC * L) & comfortable
+                fine_dwell = torch.where(in_perch_hold, fine_dwell + 1, torch.zeros_like(fine_dwell))
+                perch_caught = fine_dwell >= SOLVE_DWELL_TICKS
+                dart_caught = (
+                    w_is_dart
+                    & (~w_has_next_flash)
+                    & (goal_steps.float() >= 0.65 * w_goal_dur.float())
+                    & (d_pos <= 0.062 * L)
+                    & (w_dart_err_ema <= 0.072 * L)
+                    & comfortable
+                )
+                goal_solved = perch_caught | dart_caught
                 goal_expired = goal_steps >= w_goal_dur
+
+                # Snapshot exact solve-tick target z* & geom BEFORE new goal assignment overwrites `w_target_world`!
+                better_sol = goal_solved & ((~recent_solved_mask) | (w_target_world[:, 2] >= recent_solved_z))
+                if bool(better_sol.any()):
+                    recent_solved_z = torch.where(better_sol, w_target_world[:, 2], recent_solved_z)
+                    recent_solved_geom = torch.where(better_sol, w_geom_idx, recent_solved_geom)
+                    recent_solved_naive = torch.where(better_sol, w_is_naive, recent_solved_naive)
                 recent_solved_mask |= goal_solved
-                recent_solved_naive |= (goal_solved & w_is_naive)
 
                 fat_pen = 0.35 * fatigue.pow(2).mean(dim=-1)
                 pow_pen = 0.035 * (tau_norm * qd_norm).abs().mean(dim=-1)
@@ -2972,6 +4131,7 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 rew = (
                     r_achieve
                     + r_well
+                    + 3.5 * flash_hit.float()
                     + 8.0 * goal_solved.float()
                     - fat_pen
                     - pow_pen
@@ -2990,12 +4150,14 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                     sol_b = goal_solved[gf_ids] & (~bad[gf_ids])
                     sol_f = sol_b.float()
                     phi_f = torch.where(bad[gf_ids], torch.zeros_like(w_max_phi[gf_ids]), w_max_phi[gf_ids])
-                    # Continuous-Precision Competence `c in [0, 1]` (log-octave progress + terminal hold!)
-                    eff_end_phi = torch.maximum(
-                        w_hold_phi_ema[gf_ids], 0.5 * (w_max_phi[gf_ids] + w_hold_phi_ema[gf_ids])
+                    # Honest trajectory competence relative to idle baseline `w_phi0` (0 fake credit if dragonfly outran robot!)
+                    eff_end_phi = torch.where(
+                        w_is_dart[gf_ids],
+                        w_hold_phi_ema[gf_ids],
+                        torch.maximum(w_hold_phi_ema[gf_ids], 0.5 * (w_max_phi[gf_ids] + w_hold_phi_ema[gf_ids])),
                     )
                     denom = torch.clamp(PHI_GOAL - w_phi0[gf_ids], min=0.40)
-                    raw_c = torch.clamp((eff_end_phi - w_phi0[gf_ids]) / denom, 0.0, 0.92)
+                    raw_c = torch.clamp((eff_end_phi - w_phi0[gf_ids]) / denom, 0.0, 0.90)
                     comp_f = torch.where(
                         bad[gf_ids],
                         torch.zeros_like(raw_c),
@@ -3011,14 +4173,37 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                     done_pred_b.append(w_pred_succ[gf_ids].clone())
                     done_dur_b.append(w_goal_dur[gf_ids].float().clone())
                     done_naive_b.append(w_is_naive[gf_ids].clone())
+                    done_alpha_b.append(w_alpha_bout[gf_ids].clone())
+                    done_dart_b.append(w_is_dart[gf_ids].clone())
 
-                switch_goal = (goal_solved | goal_expired) & (~bad)
-                if bool(switch_goal.any()):
-                    boot_ids = torch.where(switch_goal)[0]
+                    # Stream transitions into Affordance Graph, ONLY storing `edge_goals` when goal was genuinely reached!
+                    goal_reached_b = sol_b | ((~bad[gf_ids]) & (d_pos[gf_ids] <= 0.12 * L) & (tot_norm_pain[gf_ids] <= 0.70))
+                    v_ends, v_dists = graph.nearest_nodes_gpu(env, gf_ids, obs_next, fatigue, tutor, ac)
+                    graph.record_completed_transitions_gpu(
+                        w_start_node[gf_ids],
+                        v_ends,
+                        v_dists,
+                        goal_steps[gf_ids],
+                        fatigue[gf_ids].mean(dim=-1),
+                        tot_norm_pain[gf_ids],
+                        w_geom_idx[gf_ids],
+                        w_is_surf[gf_ids],
+                        w_r_local[gf_ids],
+                        w_rel_p0_start[gf_ids],
+                        torch.zeros_like(w_rel_p0_start[gf_ids]),
+                        goal_reached=goal_reached_b,
+                        rel_p1_start=w_rel_p1_start[gf_ids],
+                        rel_p2_start=w_rel_p2_start[gf_ids],
+                        is_darts=w_is_dart[gf_ids],
+                    )
+
+                switch_or_flash = (goal_solved | goal_expired | flash_hit) & (~bad)
+                if bool(switch_or_flash.any()):
+                    boot_ids = torch.where(switch_or_flash)[0]
                     v_boot = ac.value_only(next_in_same_goal[boot_ids])
                     rew[boot_ids] = rew[boot_ids] + args.gamma * v_boot
 
-                done_gae = bad | switch_goal
+                done_gae = bad | switch_or_flash
 
                 buf_in[t] = cur_in
                 buf_act[t] = act_raw
@@ -3028,10 +4213,44 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 buf_done[t] = done_gae.float()
                 prev_act = act_exec.clone()
 
+                # Instant Stage-1 -> Stage-2 Fast-Flash Transition (`0` velocity stop!)
+                fl_only = flash_hit & (~goal_finished)
+                if bool(fl_only.any()):
+                    fl_ids = torch.where(fl_only)[0]
+                    w_geom_idx[fl_ids] = w_next_geom_idx[fl_ids]
+                    w_link_idx[fl_ids] = w_next_link_idx[fl_ids]
+                    w_r_local[fl_ids] = w_next_r_local[fl_ids]
+                    w_is_surf[fl_ids] = w_next_is_surf[fl_ids]
+                    p_s2 = w_next_target_world[fl_ids].clone()
+                    w_bez_p0[fl_ids] = p_s2
+                    w_bez_p1[fl_ids] = p_s2
+                    w_bez_p2[fl_ids] = p_s2
+                    w_is_dart[fl_ids] = False
+                    w_has_next_flash[fl_ids] = False
+                    goal_steps[fl_ids] = 0
+                    w_goal_dur[fl_ids] = 220
+                    fine_dwell[fl_ids] = 0
+                    w_pid_int[fl_ids] = 0.0
+                    w_stall_steps[fl_ids] = 0
+                    w_z_try[fl_ids] = 0.0
+                    w_z_rem[fl_ids] = 0
+                    w_quench_rem[fl_ids] = 0
+                    w_T_bored[fl_ids] = 0.0
+                    x_fl = active_point_world_gpu(cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local)[fl_ids]
+                    d_fl = torch.linalg.norm(p_s2 - x_fl, dim=-1)
+                    phi_fl = -torch.log(d_fl / L + LOG_EPS)
+                    w_phi0[fl_ids] = phi_fl
+                    w_max_phi[fl_ids] = phi_fl
+                    w_hold_phi_ema[fl_ids] = phi_fl
+                    w_last_ot_phi[fl_ids] = phi_fl
+                    w_dart_err_ema[fl_ids] = d_fl
+                    w_alpha_bout[fl_ids] = d_fl
+
                 if bool(bad.any()):
                     b_ids = torch.where(bad)[0]
                     fatigue[b_ids] = 0.0
                     prev_act[b_ids] = 0.0
+                    w_chain_streak[b_ids] = 0
                     cur_body_xpos[b_ids] = env.xpos[b_ids][:, r_bids].clone()
                     cur_body_xquat[b_ids] = env.xquat[b_ids][:, r_bids].clone()
                     prev_body_xpos[b_ids] = cur_body_xpos[b_ids].clone()
@@ -3039,9 +4258,30 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
 
                 if bool(goal_finished.any()):
                     ng_ids = torch.where(goal_finished)[0]
+                    just_caught_ng = goal_solved[ng_ids] & (~bad[ng_ids])
+                    # Option B (`85%` continuous + `12%` Skew-Fit/Gap-Bridge Archive + `3%` Floor-Cleared SO(3) Cat-Drop!)
+                    # Only branch worlds that did NOT just catch-chain so active Dragonfly flight chains aren't interrupted!
+                    un_chained_ng = ng_ids[~just_caught_ng]
+                    branched_wids = graph.apply_option_b_branching_gpu(env, un_chained_ng, fatigue, upd, recorder=recorder)
+                    if branched_wids.numel() > 0:
+                        w_chain_streak[branched_wids] = 0
+                        prev_act[branched_wids] = env.smoothed_action[branched_wids].clone()
+                        cur_body_xpos[branched_wids] = env.xpos[branched_wids][:, r_bids].clone()
+                        cur_body_xquat[branched_wids] = env.xquat[branched_wids][:, r_bids].clone()
+                        prev_body_xpos[branched_wids] = cur_body_xpos[branched_wids].clone()
+                        prev_body_xquat[branched_wids] = cur_body_xquat[branched_wids].clone()
+
+                    obs_ng_clean = env._read_obs_clean()
+                    u_ng, _ = graph.nearest_nodes_gpu(env, ng_ids, obs_ng_clean, fatigue, tutor, ac)
+                    w_start_node[ng_ids] = u_ng
+
                     tutor.assign_goals_for_worlds(
                         env, ng_ids, fatigue, w_geom_idx, w_link_idx, w_r_local, w_is_surf,
-                        w_target_world, w_goal_dur, w_pred_succ, w_judge_x0, w_is_naive,
+                        w_bez_p0, w_bez_p1, w_bez_p2, w_is_dart, w_goal_dur, w_pred_succ, w_judge_x0, w_alpha_bout,
+                        w_is_naive, w_min_z, w_rel_p0_start, w_rel_p1_start, w_rel_p2_start,
+                        w_has_next_flash, w_next_geom_idx, w_next_link_idx, w_next_r_local, w_next_is_surf,
+                        w_next_target_world, just_caught_mask=just_caught_ng, w_chain_streak=w_chain_streak,
+                        graph=graph, w_cur_node=w_start_node, rng_cpu=rng_cpu,
                     )
                     goal_steps[ng_ids] = 0
                     fine_dwell[ng_ids] = 0
@@ -3054,23 +4294,30 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                     w_T_bored[ng_ids] = 0.0
 
                     x_ng = active_point_world_gpu(cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local)[ng_ids]
-                    px_ng = active_point_world_gpu(prev_body_xpos, prev_body_xquat, w_link_idx, w_r_local)[ng_ids]
-                    d_pos_ng = torch.linalg.norm(w_target_world[ng_ids] - x_ng, dim=-1)
-                    d_ph_ng = torch.hypot(d_pos_ng, 2.0 * torch.linalg.norm(x_ng - px_ng, dim=-1))
-                    phi_init = -torch.log(d_ph_ng / L + LOG_EPS)
-                    w_phi0[ng_ids] = phi_init
-                    w_max_phi[ng_ids] = phi_init
-                    w_hold_phi_ema[ng_ids] = phi_init
-                    w_last_ot_phi[ng_ids] = phi_init
-                    w_d0_xy[ng_ids] = torch.linalg.norm(w_target_world[ng_ids, :2] - x_ng[:, :2], dim=-1)
+                    phi_idle_ng, d0_xy_ng = _compute_bout_idle_phi_gpu(
+                        x_ng, w_bez_p0[ng_ids], w_bez_p1[ng_ids], w_bez_p2[ng_ids], L
+                    )
+                    d_init_ng = torch.linalg.norm(w_bez_p0[ng_ids] - x_ng, dim=-1)
+                    phi_start_ng = -torch.log(d_init_ng / L + LOG_EPS)
+                    w_phi0[ng_ids] = phi_idle_ng
+                    w_max_phi[ng_ids] = phi_start_ng
+                    w_hold_phi_ema[ng_ids] = phi_idle_ng
+                    w_last_ot_phi[ng_ids] = phi_start_ng
+                    w_d0_xy[ng_ids] = d0_xy_ng
+                    w_dart_err_ema[ng_ids] = d_init_ng
 
+                w_target_world, w_target_vel_world, w_preview_world = evaluate_bezier_dragonfly_gpu(
+                    w_bez_p0, w_bez_p1, w_bez_p2, goal_steps, w_goal_dur, w_is_dart, dt_step,
+                    w_has_next_flash, w_next_target_world,
+                )
                 obs = env.get_obs(apply_noise=True)
                 c_pain_cur, l_pain_cur = env.compute_normal_pain()
                 rem_cur = torch.clamp(1.0 - goal_steps.float() / w_goal_dur.float(), 0.0, 1.0)
-                cur_in, _, _, last_dp_ego, _ = build_v5_input_gpu(
+                cur_in, _, _, last_dp_ego, _ = build_v6_input_gpu(
                     env, morph, obs, fatigue, c_pain_cur, l_pain_cur, prev_body_xpos, prev_body_xquat,
                     cur_body_xpos, cur_body_xquat, w_link_idx, w_r_local, w_is_surf, w_target_world,
-                    w_pid_int, w_max_phi, w_T_bored, w_z_try, rem_cur,
+                    w_target_vel_world, w_preview_world, w_has_next_flash,
+                    w_pid_int, w_max_phi, w_T_bored, w_z_try, rem_cur, is_dart=w_is_dart,
                 )
 
             if done_sol_b:
@@ -3079,15 +4326,20 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 cat_pred = torch.cat(done_pred_b)
                 cat_dur = torch.cat(done_dur_b)
                 cat_naive = torch.cat(done_naive_b)
+                cat_alpha = torch.cat(done_alpha_b)
+                cat_dart = torch.cat(done_dart_b)
                 tutor.record_outcomes(
                     torch.cat(done_jx_b), torch.cat(done_geom_b), cat_sol, cat_comp,
                     torch.cat(done_phi_b), torch.cat(done_tz_b), torch.cat(done_xy_b), cat_naive,
+                    done_alpha=cat_alpha, done_is_dart=cat_dart,
                 )
                 tutor_m = ~cat_naive
                 if bool(tutor_m.any()):
                     ema_emp_solve = 0.90 * ema_emp_solve + 0.10 * float(cat_sol[tutor_m].mean().item())
                     ema_emp_comp = 0.90 * ema_emp_comp + 0.10 * float(cat_comp[tutor_m].mean().item())
                     ema_pred_comp = 0.90 * ema_pred_comp + 0.10 * float(cat_pred[tutor_m].mean().item())
+                if bool(cat_naive.any()):
+                    ema_naive_solve = 0.92 * ema_naive_solve + 0.08 * float(cat_sol[cat_naive].mean().item())
                 ema_budget_s = 0.90 * ema_budget_s + 0.10 * (float(cat_dur.mean().item()) * 0.04)
 
             peak_z_upd = float(peak_z_upd_t.item())
@@ -3107,12 +4359,16 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 adv[t] = last_gae
             returns = adv + buf_val
 
-        # Update Continuous-Precision Ensemble Judges online (`< 0.5 ms`)
         tutor.train_judges_step(batch_size=1024, steps=3)
+        if upd % 15 == 0 or upd == start_upd:
+            with torch.no_grad():
+                cp_n, lp_n = env.compute_normal_pain()
+                graph.harvest_candidate_states_gpu(env, obs, fatigue, cp_n + lp_n, torch.zeros(N, dtype=torch.bool, device=device), tutor, ac)
         if upd % 20 == 0 or upd == start_upd:
             tutor.evaluate_reference_grid(env, fatigue, upd)
+            graph.reembed_all_nodes_gpu(tutor, ac, upd)
+            graph.run_classical_graph_analysis()
 
-        # PPO Optimization
         b_in = buf_in.reshape(-1, in_dim)
         b_act = buf_act.reshape(-1, env.act_dim)
         b_logp = buf_logp.reshape(-1)
@@ -3162,13 +4418,14 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
 
         recorder.seed_birth_clip_if_empty(steps_done)
         new_height_clip = recorder.harvest_after_rollout(
-            steps_done, w_geom_idx, recent_solved_mask, recent_solved_naive
+            steps_done, w_geom_idx, recent_solved_mask, recent_solved_naive,
+            recent_solved_z=recent_solved_z, recent_solved_geom=recent_solved_geom,
         )
 
         if upd % 25 == 0 or upd == start_upd or upd == total_updates:
             mean_r = float(buf_rew.mean().item())
             min_comp = float(tutor.geom_competence.min().item()) * 100.0
-            weak_g = morph["geom_names"][int(torch.argmin(tutor.geom_competence).item())]
+            gh = graph.hierarchy_summary
             rec = {
                 "update": upd,
                 "steps": steps_done,
@@ -3178,7 +4435,13 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 "emp_solve_pct": round(ema_emp_solve * 100.0, 1),
                 "emp_comp_pct": round(ema_emp_comp * 100.0, 1),
                 "pred_comp_pct": round(ema_pred_comp * 100.0, 1),
+                "naive_solve_pct": round(ema_naive_solve * 100.0, 1),
                 "grid_comp_pct": round(tutor.c_grid_mean * 100.0, 1),
+                "grid_static_pct": round(tutor.c_grid_static * 100.0, 1),
+                "grid_dynamic_pct": round(tutor.c_grid_dynamic * 100.0, 1),
+                "z68_star": round(tutor.z68_star, 3),
+                "v68_star": round(tutor.v68_star, 3),
+                "max_solved_alpha": round(tutor.max_solved_alpha, 3),
                 "cur_target_c_pct": round(tutor.cur_target_c * 100.0, 1),
                 "lp_global": round(tutor.lp_global, 5),
                 "mean_budget_s": round(ema_budget_s, 1),
@@ -3192,15 +4455,22 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 "mean_pain": round(mean_cpain + mean_lpain, 4),
                 "peak_z_upd": round(peak_z_upd, 3),
                 "max_z_ever": round(max_top_z_ever, 3),
+                "clean_z_rec": round(recorder.best_clean_z, 3),
+                "graph_nodes": int(gh.get("num_nodes", 1)),
+                "graph_edges": int(gh.get("num_edges", 0)),
+                "scc_pct": float(gh.get("scc_pct", 100.0)),
+                "prone_nodes": int(gh.get("prone_nodes", 0)),
+                "upright_nodes": int(gh.get("upright_nodes", 0)),
                 "highlight_clips": len(recorder.clips),
                 "lr": lr,
             }
             history.append(rec)
             print(
                 f"upd {upd:4d}/{total_updates} ({steps_done/1e6:6.1f}M, {sps/1e3:4.1f}k/s) | "
-                f"rew={mean_r:5.2f} comp={ema_emp_comp*100:4.1f}% (c*={tutor.cur_target_c*100:2.0f}% grid={tutor.c_grid_mean*100:4.1f}% sol={ema_emp_solve*100:4.1f}%) | "
-                f"solZ*={tutor.max_solved_z:.2f}m cleanZ={recorder.best_clean_z:.2f}m | "
-                f"pain=({mean_cpain:.2f},{mean_lpain:.2f}) weak={weak_g}({min_comp:.0f}%) clips={len(recorder.clips)}",
+                f"comp={ema_emp_comp*100:4.1f}% (c*={tutor.cur_target_c*100:2.0f}% grid={tutor.c_grid_mean*100:4.1f}% "
+                f"z68*={tutor.z68_star:.2f}m v68*={tutor.v68_star:.2f}m/s) | "
+                f"G={gh.get('num_nodes',1)}n/{gh.get('num_edges',0)}e SCC={gh.get('scc_pct',100):.0f}% | "
+                f"cleanZ={recorder.best_clean_z:.2f}m pain=({mean_cpain:.2f},{mean_lpain:.2f}) clips={len(recorder.clips)}",
                 flush=True,
             )
 
@@ -3210,7 +4480,7 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
 
         if upd == start_upd or upd % 50 == 0 or upd == total_updates:
             ckpt = {
-                "algo": "spatial_keypoint_ppo_v5",
+                "algo": "spatial_keypoint_ppo_v6",
                 "robot": args.robot,
                 "steps": steps_done,
                 "in_dim": in_dim,
@@ -3241,6 +4511,7 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 "lr": lr,
                 "max_top_z_ever": max_top_z_ever,
                 "tutor": tutor.export_state(),
+                "graph": graph.export_state(),
                 "live_worlds": {
                     "qpos": env.qpos.detach().cpu(),
                     "qvel": env.qvel.detach().cpu(),
@@ -3255,8 +4526,8 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
 
     recorder.save_atomic(highlights_path)
     plot_v5_dashboard(history, tutor, morph, args.robot, out_dir)
-    print("\n=== EVALUATING 0-TELEPORT TUTOR-GUIDED TRAJECTORIES FROM BIRTH #0 ===", flush=True)
-    eval_res = evaluate_and_render_v5(args.robot, ac, tutor, morph, out_dir, device)
+    print("\n=== EVALUATING v6 TRAJECTORIES (STAND, CURVED WALK, PRONE->STAND, PRONE CURVED CRAWL, LIVE DRAGONFLY) ===", flush=True)
+    eval_res = evaluate_and_render_v6(args.robot, ac, tutor, morph, out_dir, device)
     (out_dir / "eval_summary.json").write_text(
         json.dumps(
             {
@@ -3265,6 +4536,13 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                 "G_geoms": G,
                 "highlight_clips_saved": len(recorder.clips),
                 "best_clean_z": round(recorder.best_clean_z, 3),
+                "graph_summary": graph.hierarchy_summary,
+                "graph_stats": {
+                    "go_explore_branches": graph.total_go_explore_branches,
+                    "falling_cat_seeds": graph.total_falling_cat_seeds,
+                    "dijkstra_chains": graph.total_dijkstra_chains,
+                    "shortcuts_commanded": graph.total_shortcuts_commanded,
+                },
                 "history_tail": history[-1] if history else {},
                 "tutor_summary": {
                     "total_solved": tutor.total_solved,
@@ -3273,6 +4551,11 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
                     "naive_attempts": tutor.naive_attempts,
                     "cur_target_c": round(tutor.cur_target_c, 3),
                     "c_grid_mean": round(tutor.c_grid_mean, 3),
+                    "c_grid_static": round(tutor.c_grid_static, 3),
+                    "c_grid_dynamic": round(tutor.c_grid_dynamic, 3),
+                    "z68_star": round(tutor.z68_star, 3),
+                    "v68_star": round(tutor.v68_star, 3),
+                    "max_solved_alpha": round(tutor.max_solved_alpha, 3),
                     "max_solved_z": round(tutor.max_solved_z, 3),
                     "max_solved_xy": round(tutor.max_solved_xy, 3),
                     "geom_competence": {
@@ -3286,11 +4569,11 @@ def train_spatial_keypoint_ppo(args: argparse.Namespace) -> None:
         ),
         encoding="utf-8",
     )
-    print(f"\nSaved v5 Tutor-Solver checkpoint, live highlights.npz ({len(recorder.clips)} clips), dashboard, & MP4s to {out_dir}/", flush=True)
+    print(f"\nSaved v6 Dragonfly-Judge checkpoint, highlights.npz ({len(recorder.clips)} clips), & MP4s to {out_dir}/", flush=True)
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="v5 Immortal Weak-Neck + Normal-Pain Tutor-Solver GPU-PPO")
+    p = argparse.ArgumentParser(description="v6 Graph-Guided Moving-Target + Latent Go-Explore Tutor-Solver GPU-PPO")
     p.add_argument("--robot", choices=["humanoid_neck", "humanoid_open", "humanoid", "snake", "rover"], default="humanoid_neck")
     p.add_argument("--num-envs", type=int, default=2048)
     p.add_argument("--rollout-steps", type=int, default=32)
@@ -3305,8 +4588,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--vf-coef", type=float, default=0.5)
     p.add_argument("--motor-noise", type=float, default=0.02)
     p.add_argument("--sensor-noise", type=float, default=0.01)
-    p.add_argument("--resume", type=str, default=None, help="Path to v5 latest.pt to resume immortal life")
-    p.add_argument("--save-dir", type=str, default="checkpoints_spatial_ppo_neck_v5")
+    p.add_argument("--resume", type=str, default=None, help="Path to v6 latest.pt to resume")
+    p.add_argument("--save-dir", type=str, default="checkpoints_spatial_ppo_neck_v6")
     p.add_argument("--seed", type=int, default=42)
     return p.parse_args()
 

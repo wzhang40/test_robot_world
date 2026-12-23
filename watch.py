@@ -593,6 +593,7 @@ def main() -> None:
                 m = meta[idx % len(meta)]
                 q_seq = bundle[m["key"]]
                 t_seq = bundle[m["target_key"]] if m.get("target_key") in bundle else None
+                nt_seq = bundle[m["next_target_key"]] if m.get("next_target_key") in bundle else None
                 p_seq = bundle[m["pt_key"]] if m.get("pt_key") in bundle else None
                 b_seq = bundle[m["temp_key"]] if m.get("temp_key") in bundle else None
                 print(
@@ -609,7 +610,8 @@ def main() -> None:
                     viewer.user_scn.ngeom = 0
                     if t_seq is not None and p_seq is not None:
                         tb = float(b_seq[fi]) if b_seq is not None else 0.0
-                        _add_3d_target_markers(viewer.user_scn, p_seq[fi], t_seq[fi], boredom_temp=tb)
+                        nxt_p = nt_seq[fi] if nt_seq is not None else None
+                        _add_3d_target_markers(viewer.user_scn, p_seq[fi], t_seq[fi], boredom_temp=tb, next_target_pos=nxt_p)
                     viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
                     viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
                     viewer.cam.lookat[2] = max(0.18, float(env.data.body(env._top_body_name).xpos[2]) * 0.46)
@@ -636,11 +638,14 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
-    if ckpt is not None and ckpt.get("algo") in ("spatial_keypoint_ppo_v4", "spatial_keypoint_ppo_v5"):
-        is_v5 = ckpt.get("algo") == "spatial_keypoint_ppo_v5"
+    if ckpt is not None and ckpt.get("algo") in ("spatial_keypoint_ppo_v4", "spatial_keypoint_ppo_v5", "spatial_keypoint_ppo_v6"):
+        algo_ver = ckpt.get("algo")
+        is_v6 = algo_ver == "spatial_keypoint_ppo_v6"
+        is_v5 = algo_ver in ("spatial_keypoint_ppo_v5", "spatial_keypoint_ppo_v6")
         from spatial_keypoint_ppo import (
             AdaptiveTutorAI,
             BoredomReheatingActorCritic,
+            FLASH_PASS_FRAC,
             LOG_EPS,
             MAX_OVERTIMES,
             OVERTIME_MIN_GAIN,
@@ -648,11 +653,14 @@ def main() -> None:
             SOLVE_DWELL_TICKS,
             SOLVE_TOL_FRAC,
             TUTOR_TARGET_SUCC,
+            TUTOR_V5_BASE_C,
             Z_TRY_DIM,
             _add_3d_target_markers,
             active_point_world_cpu,
             build_v4_input_cpu,
             build_v5_input_cpu,
+            build_v6_input_cpu,
+            evaluate_bezier_dragonfly_cpu,
             step_basin_hopping_levy_cpu,
             update_muscle_fatigue_cpu,
             update_pid_integral_cpu,
@@ -666,6 +674,7 @@ def main() -> None:
         robot = args.robot or ckpt.get("robot", "humanoid_open")
         noise = args.sensor_noise if args.sensor_noise is not None else 0.01
         env = BlindRobotEnv(robot=robot, max_steps=0, sensor_noise=noise, randomize_reset=False)
+        dt_sim = float(env.model.opt.timestep * env.frame_skip)
         ac = BoredomReheatingActorCritic(
             int(ckpt["in_dim"]), int(ckpt["act_dim"]), z_dim=int(ckpt.get("z_dim", Z_TRY_DIM))
         ).to(device)
@@ -696,9 +705,10 @@ def main() -> None:
             "top_geom_idx": int(ckpt["top_geom_idx"]),
             "ext_geom_idx": int(ckpt["ext_geom_idx"]),
         }
-        tutor = AdaptiveTutorAI(morph_cpu, device=device)
+        tutor = AdaptiveTutorAI(morph_cpu, device=device, use_vel=is_v6)
         tutor.load_state(ckpt["tutor"])
         tutor.eval()
+        graph_info = ckpt.get("graph", {}).get("hierarchy_summary", {}) if is_v6 else {}
 
         L = morph_cpu["L_span"]
         G = morph_cpu["G"]
@@ -714,46 +724,69 @@ def main() -> None:
         prev_bq = env.data.xquat[r_bids].copy()
         rng = np.random.default_rng(42)
         tour_cycle = 0
+        chain_streak = 0
 
-        def _next_tutor_goal() -> dict[str, Any]:
+        def _next_tutor_goal(keep_current: dict[str, Any] | None = None) -> dict[str, Any]:
             nonlocal tour_cycle
             forced_g = None
-            tsucc: float | None = None if is_v5 else TUTOR_TARGET_SUCC
-            if not args.explore:
+            tsucc: float | None = TUTOR_V5_BASE_C if is_v6 else (None if is_v5 else TUTOR_TARGET_SUCC)
+            if not args.explore and keep_current is None:
                 if tour_cycle % 2 == 0:
                     forced_g = morph_cpu["top_geom_idx"]
-                    tsucc = min(0.55, float(tutor.cur_target_c)) if is_v5 else 0.60
+                    tsucc = 0.55 if is_v6 else (min(0.55, float(tutor.cur_target_c)) if is_v5 else 0.60)
                 tour_cycle += 1
             prop = tutor.propose_goal_cpu(
-                env, morph_cpu, fatigue_np, rng, device, forced_geom_idx=forced_g, target_succ=tsucc
+                env, morph_cpu, fatigue_np, rng, device,
+                forced_geom_idx=forced_g, target_succ=tsucc, allow_moving=is_v6, keep_current=keep_current,
             )
-            min_user_ticks = int(round(args.goal_seconds / (env.model.opt.timestep * env.frame_skip)))
-            prop["dur_ticks"] = max(prop["dur_ticks"], min_user_ticks)
+            # Keep short reactive clocks (`1.6-2.9s`) for Dragonfly flight darts so missed darts blink back promptly!
+            if not prop.get("is_dart", False) and not is_v6:
+                min_user_ticks = int(round(args.goal_seconds / dt_sim))
+                prop["dur_ticks"] = max(prop["dur_ticks"], min_user_ticks)
             return prop
 
         cur_g = _next_tutor_goal()
-        link_idx, r_loc, is_surf, p1, g_dur = (
-            cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"], cur_g["p_world"], cur_g["dur_ticks"]
+        link_idx, r_loc, is_surf, g_dur = (
+            cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"], int(cur_g["dur_ticks"])
         )
+        p0_w = cur_g.get("p0_world", cur_g["p_world"]).copy()
+        p1_w = cur_g.get("p1_world", cur_g["p_world"]).copy()
+        p2_w = cur_g.get("p2_world", cur_g["p_world"]).copy()
+        is_dart_cur = bool(cur_g.get("is_dart", False))
+        min_z_cur = float(cur_g.get("min_z", morph_cpu["z_floor"] + 0.02))
+        p1, v1, p_preview = evaluate_bezier_dragonfly_cpu(p0_w, p1_w, p2_w, 0, g_dur, is_dart_cur, dt_sim)
+
         x0 = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
-        max_phi = -math.log(float(np.linalg.norm(p1 - x0)) / L + LOG_EPS)
+        d0_init = float(np.linalg.norm(p1 - x0))
+        max_phi = -math.log(d0_init / L + LOG_EPS)
+        dart_err_ema = d0_init
         last_ot_phi, ot_used = max_phi, 0
         pid_int = np.zeros(3, dtype=np.float32)
         stall, z_try, z_rem, quench_rem, T_cur = 0, np.zeros(Z_TRY_DIM, dtype=np.float32), 0, 0, 0.0
         g_t, fine_dwell = 0, 0
-        dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+        dt = dt_sim / max(0.1, args.speed)
 
-        ver_tag = "v5 Weak-Neck + Normal-Pain + Excitement Tutor" if is_v5 else "v4 Immortal Continuous-Point Tutor"
-        print(
-            f"\nLoaded {ver_tag} ({robot}) | steps={ckpt.get('steps', 0):,} | "
-            f"G={G} collision geoms | max_solved_Z*={tutor.max_solved_z:.2f}m | c_target={tutor.cur_target_c*100:.0f}%\n"
-            f"  Live Auto-Reload: ON (hot-reloads BOTH Robot & Tutor AI whenever `latest.pt` updates!)\n"
-            f"  Beam Color Cue : Cyan = calm PID / 2s Quench | Fiery Orange = Hot Lévy Macro-Kick!\n"
-            f"  One Immortal Life: 0 episode resets! (Push/trip live anytime with Ctrl+Right-drag!)"
+        ver_tag = (
+            "v6 Closed-Loop Reactive 'Dragonfly Judge' + Affordance Graph"
+            if is_v6
+            else ("v5 Weak-Neck + Normal-Pain + Excitement Tutor" if is_v5 else "v4 Immortal Continuous-Point Tutor")
+        )
+        g_str = (
+            f" | z68*={tutor.z68_star:.2f}m v68*={tutor.v68_star:.2f}m/s | Graph={graph_info.get('num_nodes', 1)}n/{graph_info.get('num_edges', 0)}e (SCC={graph_info.get('scc_pct', 100):.0f}%)"
+            if is_v6 else ""
         )
         print(
-            f"  [TUTOR] pt={cur_g['label']:16s} -> ({p1[0]:+.2f}, {p1[1]:+.2f}, z*={p1[2]:.2f}m) | "
-            f"pred_comp={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s"
+            f"\nLoaded {ver_tag} ({robot}) | steps={ckpt.get('steps', 0):,} | "
+            f"G={G} geoms | solZ*={tutor.max_solved_z:.2f}m | c_target={tutor.cur_target_c*100:.0f}%{g_str}\n"
+            f"  Live Auto-Reload: ON (hot-reloads Robot, Dragonfly Judge, & Affordance State Graph whenever `latest.pt` updates!)\n"
+            f"  3D Visual Cues  : Green Sphere (+ curve tangent arrow) = Live Dragonfly | Gold Sphere = Curved Dart Landing Preview!\n"
+            f"  Interactive     : Push/flip the robot face-down or sideways anytime with Ctrl+Right-drag!"
+        )
+        arc_len = float(np.linalg.norm(p1_w - p0_w) + np.linalg.norm(p2_w - p1_w))
+        m_tag = f"CURVED DART {arc_len / max(0.2, g_dur * dt_sim):.2f}m/s" if is_dart_cur else "PERCH HOLD"
+        print(
+            f"  [DRAGONFLY | {m_tag}] pt={cur_g['label']:16s} -> ({p2_w[0]:+.2f}, {p2_w[1]:+.2f}, z*={p2_w[2]:.2f}m) | "
+            f"pred_comp={cur_g['pred_succ']*100:4.0f}% | bout={g_dur*dt_sim:.1f}s"
         )
 
         with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
@@ -772,18 +805,39 @@ def main() -> None:
                             ac.eval()
                             tutor.load_state(new_ckpt["tutor"])
                             tutor.eval()
+                            graph_info = new_ckpt.get("graph", {}).get("hierarchy_summary", {}) if is_v6 else {}
                             last_mtime = cur_mtime
                             weak_i = int(torch.argmin(tutor.geom_competence).item())
+                            gs = (
+                                f" | z68*={tutor.z68_star:.2f}m v68*={tutor.v68_star:.2f}m/s | G={graph_info.get('num_nodes',1)}n/{graph_info.get('num_edges',0)}e SCC={graph_info.get('scc_pct',100):.0f}%"
+                                if is_v6 else ""
+                            )
                             print(
                                 f"  [LIVE HOT-RELOAD] steps={new_ckpt.get('steps', 0):,} | "
-                                f"solZ*={tutor.max_solved_z:.2f}m | c_target={tutor.cur_target_c*100:.0f}% | "
+                                f"solZ*={tutor.max_solved_z:.2f}m | c*={tutor.cur_target_c*100:.0f}%{gs} | "
                                 f"weakest={morph_cpu['geom_names'][weak_i]}({float(tutor.geom_competence[weak_i].item())*100:.0f}%)"
                             )
                     except Exception:
                         pass
 
+                if is_v6:
+                    p1, v1, p_preview = evaluate_bezier_dragonfly_cpu(p0_w, p1_w, p2_w, g_t, g_dur, is_dart_cur, dt_sim)
+                    p1[2] = float(np.clip(p1[2], min_z_cur, 1.85 * L))
+                    if morph_cpu["arena_bound"] < 1e5:
+                        p1[:2] = np.clip(p1[:2], -morph_cpu["arena_bound"], morph_cpu["arena_bound"])
+                else:
+                    p1 = p0_w
+                    v1 = np.zeros(3, dtype=np.float64)
+                    p_preview = p0_w
+
                 rem_f = max(0.0, 1.0 - g_t / max(1.0, float(g_dur)))
-                if is_v5:
+                if is_v6:
+                    feat, d_pos, d_phase, dp_ego_np, _ = build_v6_input_cpu(
+                        env, morph_cpu, obs, fatigue_np, cp_cur, lp_cur, prev_bx, prev_bq,
+                        link_idx, r_loc, is_surf, p1, v1, p_preview, False,
+                        pid_int, max_phi, T_cur, z_try, rem_f, device, is_dart=is_dart_cur,
+                    )
+                elif is_v5:
                     feat, d_pos, d_phase, dp_ego_np, _ = build_v5_input_cpu(
                         env, morph_cpu, obs, fatigue_np, cp_cur, lp_cur, prev_bx, prev_bq,
                         link_idx, r_loc, is_surf, p1, pid_int, max_phi, T_cur, z_try, rem_f, device,
@@ -801,47 +855,75 @@ def main() -> None:
                 cp_cur, lp_cur = env.compute_normal_pain()
                 fatigue_np = update_muscle_fatigue_cpu(fatigue_np, obs, act_dim)
                 pid_int = update_pid_integral_cpu(pid_int, dp_ego_np)
+                dart_err_ema = 0.85 * dart_err_ema + 0.15 * d_pos
 
                 phi_now = -math.log(d_phase / L + LOG_EPS)
-                if phi_now > max_phi + 0.015 or d_phase <= 0.040 * L:
+                if phi_now > max_phi + 0.015 or d_phase <= (0.09 * L if (is_v6 and is_dart_cur) else 0.042 * L):
                     stall = 0
                     quench_rem = 0
                 else:
                     stall += 1
                 max_phi = max(max_phi, phi_now)
 
-                if ot_used < MAX_OVERTIMES and (max_phi - last_ot_phi) >= OVERTIME_MIN_GAIN and (g_dur - g_t) < 100:
+                if (not is_dart_cur) and ot_used < MAX_OVERTIMES and (max_phi - last_ot_phi) >= OVERTIME_MIN_GAIN and (g_dur - g_t) < 100:
                     g_dur += OVERTIME_TICKS
                     ot_used += 1
                     last_ot_phi = max_phi
-                    print(f"    [+4.0s OVERTIME] Breakthrough to err={d_pos*100:.1f}cm! Extended clock -> {g_dur*0.04:.1f}s")
+                    print(f"    [+4.0s OVERTIME] Breakthrough to err={d_pos*100:.1f}cm! Extended perch clock -> {g_dur*dt_sim:.1f}s")
 
                 z_try, z_rem, quench_rem, T_cur = step_basin_hopping_levy_cpu(
                     stall, d_phase, L, z_try, z_rem, quench_rem, rng
                 )
 
-                comf_ok = (not is_v5) or ((cp_cur + lp_cur) <= 0.65)
-                fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L and comf_ok) else 0
                 g_t += 1
-                if fine_dwell >= SOLVE_DWELL_TICKS or g_t >= g_dur:
-                    tag = "SOLVED!" if fine_dwell >= SOLVE_DWELL_TICKS else "EXPIRED"
-                    cur_g = _next_tutor_goal()
-                    link_idx, r_loc, is_surf, p1, g_dur = (
-                        cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"], cur_g["p_world"], cur_g["dur_ticks"]
+                comf_ok = (not is_v5) or ((cp_cur + lp_cur) <= 0.68)
+                if is_v6 and is_dart_cur:
+                    caught_now = (g_t >= int(0.65 * g_dur)) and (d_pos <= 0.062 * L) and (dart_err_ema <= 0.072 * L) and comf_ok
+                else:
+                    fine_dwell = (fine_dwell + 1) if (d_phase <= SOLVE_TOL_FRAC * L and comf_ok) else 0
+                    caught_now = fine_dwell >= SOLVE_DWELL_TICKS
+
+                if caught_now or g_t >= g_dur:
+                    keep_c = None
+                    if is_v6 and caught_now and chain_streak < 4 and rng.random() < 0.55:
+                        keep_c = cur_g
+                        chain_streak += 1
+                        tag = "CAUGHT! -> DART ONWARD"
+                    else:
+                        chain_streak = 0
+                        tag = ("CAUGHT! -> BLINK" if is_v6 else "SOLVED!") if caught_now else ("MISSED -> BLINK BACK" if is_v6 else "EXPIRED")
+
+                    cur_g = _next_tutor_goal(keep_current=keep_c)
+                    link_idx, r_loc, is_surf, g_dur = (
+                        cur_g["link_idx"], cur_g["r_local"], cur_g["is_surface"], int(cur_g["dur_ticks"])
                     )
+                    p0_w = cur_g.get("p0_world", cur_g["p_world"]).copy()
+                    p1_w = cur_g.get("p1_world", cur_g["p_world"]).copy()
+                    p2_w = cur_g.get("p2_world", cur_g["p_world"]).copy()
+                    is_dart_cur = bool(cur_g.get("is_dart", False))
+                    min_z_cur = float(cur_g.get("min_z", morph_cpu["z_floor"] + 0.02))
                     x0 = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
-                    max_phi = -math.log(float(np.linalg.norm(p1 - x0)) / L + LOG_EPS)
+                    d0_init = float(np.linalg.norm(p0_w - x0))
+                    max_phi = -math.log(d0_init / L + LOG_EPS)
+                    dart_err_ema = d0_init
                     last_ot_phi, ot_used = max_phi, 0
                     pid_int[:] = 0.0
                     stall, z_try[:], z_rem, quench_rem, T_cur, g_t, fine_dwell = 0, 0.0, 0, 0, 0.0, 0, 0
+                    arc_l = float(np.linalg.norm(p1_w - p0_w) + np.linalg.norm(p2_w - p1_w))
+                    mt = f"DART {arc_l / max(0.2, g_dur * dt_sim):.2f}m/s" if is_dart_cur else "PERCH"
                     print(
-                        f"  [{tag:7s} -> NEXT TUTOR GOAL] pt={cur_g['label']:16s} -> ({p1[0]:+.2f}, {p1[1]:+.2f}, z*={p1[2]:.2f}m) | "
-                        f"pred_comp={cur_g['pred_succ']*100:4.0f}% (+/-{cur_g['pred_unc']*100:2.0f}%) | clock={g_dur*0.04:.1f}s | pain=({cp_cur:.2f},{lp_cur:.2f})"
+                        f"  [{tag:22s} ({mt})] pt={cur_g['label']:16s} -> ({p2_w[0]:+.2f}, {p2_w[1]:+.2f}, z*={p2_w[2]:.2f}m) | "
+                        f"pred={cur_g['pred_succ']*100:3.0f}% | bout={g_dur*dt_sim:.1f}s | pain=({cp_cur:.2f},{lp_cur:.2f})"
                     )
 
                 viewer.user_scn.ngeom = 0
                 pt_draw = active_point_world_cpu(env.data, r_bids, link_idx, r_loc)
-                _add_3d_target_markers(viewer.user_scn, pt_draw, p1, boredom_temp=T_cur)
+                _add_3d_target_markers(
+                    viewer.user_scn, pt_draw, p1,
+                    boredom_temp=T_cur,
+                    next_target_pos=(p2_w if (is_v6 and is_dart_cur) else None),
+                    target_vel=(v1 if is_v6 else None),
+                )
                 viewer.cam.lookat[0] = float(env.data.xpos[root_bid, 0])
                 viewer.cam.lookat[1] = float(env.data.xpos[root_bid, 1])
                 viewer.cam.lookat[2] = max(0.20, float(env.data.xpos[top_bid, 2]) * 0.48)
