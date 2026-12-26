@@ -1,0 +1,189 @@
+{
+  "robot": "snake",
+  "num_geoms_G": 9,
+  "geom_names": [
+    "snake_head",
+    "snake_1",
+    "snake_2",
+    "snake_3",
+    "snake_4",
+    "snake_5",
+    "snake_6",
+    "snake_7",
+    "snake_8"
+  ],
+  "L_span_m": 0.9122,
+  "latest_round": 2,
+  "total_ppo_steps": 35389440,
+  "summary": {
+    "round": 2,
+    "steps": 35389440,
+    "wall_s": 551.2,
+    "n_postures": 6,
+    "n_postures_with_waypoints": 14,
+    "n_elevated_postures_35cm": 2,
+    "n_skills_total": 9,
+    "skills_by_type": {
+      "HANG_AND_STAND": 2,
+      "EXTREME_STAND_OR_INVERT": 3,
+      "ACROBATIC_SPIN_OR_FLIP": 3,
+      "POINT_TRANSITION": 1
+    },
+    "records": {
+      "max_balanced_body_elev_m": 0.457,
+      "max_balanced_part_elev_m": 0.773,
+      "max_airborne_clear_cm": 26.0,
+      "max_locomotion_travel_m": 1.58,
+      "max_acrobatic_rot_deg": 1640.5
+    },
+    "ppo": {
+      "round_holds": 3204,
+      "round_hold_rate": 0.023,
+      "mean_r": 3.12,
+      "round_wall_s": 269.2,
+      "r_goal": "0.26L",
+      "hold_surv_all": "2/6",
+      "hold_surv_elev35": "0/2",
+      "closed_loop_eval_solved": "1/18",
+      "closed_loop_eval_rate": 0.0556,
+      "closed_loop_med_err_cm": 11.77
+    }
+  },
+  "top_discovered_skills": [
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=0 rot=1640deg tailSpd=0.09m/s",
+      "score": 9.1139,
+      "body_elev_m": 0.0704,
+      "part_elev_m": 0.0612,
+      "metrics": {
+        "max_com_elev_m": 0.1285,
+        "end_com_elev_m": 0.076,
+        "net_com_travel_m": 1.585,
+        "air_s": 0.2,
+        "max_air_clear_cm": 0.3,
+        "max_axis_rot_deg": 1640.5,
+        "tail_body_rms_mps": 0.0892,
+        "worst_pen_cm": 1.69
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=1585deg tailSpd=0.05m/s",
+      "score": 8.8056,
+      "body_elev_m": 0.0449,
+      "part_elev_m": 0.0448,
+      "metrics": {
+        "max_com_elev_m": 0.4614,
+        "end_com_elev_m": 0.046,
+        "net_com_travel_m": 0.71,
+        "air_s": 0.36,
+        "max_air_clear_cm": 26.04,
+        "max_axis_rot_deg": 1585.0,
+        "tail_body_rms_mps": 0.0498,
+        "worst_pen_cm": 0.83
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=0 rot=1565deg tailSpd=0.06m/s",
+      "score": 8.6922,
+      "body_elev_m": 0.0507,
+      "part_elev_m": 0.0566,
+      "metrics": {
+        "max_com_elev_m": 0.4296,
+        "end_com_elev_m": 0.0554,
+        "net_com_travel_m": 0.9402,
+        "air_s": 0.2,
+        "max_air_clear_cm": 4.45,
+        "max_axis_rot_deg": 1564.6,
+        "tail_body_rms_mps": 0.0584,
+        "worst_pen_cm": 1.69
+      }
+    },
+    {
+      "skill_type": "EXTREME_STAND_OR_INVERT",
+      "label": "UnassistedRise[snake_1] part=0.04->0.77m top=0.89m CoM=0.56m (F=0)",
+      "score": 1.7539,
+      "body_elev_m": 0.4573,
+      "part_elev_m": 0.7711,
+      "metrics": {
+        "max_com_elev_m": 0.5576,
+        "end_com_elev_m": 0.5571,
+        "net_com_travel_m": 0.9087,
+        "air_s": 0.28,
+        "max_air_clear_cm": 4.01,
+        "max_axis_rot_deg": 282.1,
+        "tail_body_rms_mps": 0.0989,
+        "worst_pen_cm": 0.51
+      }
+    },
+    {
+      "skill_type": "EXTREME_STAND_OR_INVERT",
+      "label": "UnassistedRise[snake_1] part=0.04->0.76m top=0.84m CoM=0.55m (F=0)",
+      "score": 1.6991,
+      "body_elev_m": 0.4504,
+      "part_elev_m": 0.7557,
+      "metrics": {
+        "max_com_elev_m": 0.5488,
+        "end_com_elev_m": 0.5463,
+        "net_com_travel_m": 0.6873,
+        "air_s": 0.28,
+        "max_air_clear_cm": 5.38,
+        "max_axis_rot_deg": 729.5,
+        "tail_body_rms_mps": 0.2095,
+        "worst_pen_cm": 0.42
+      }
+    },
+    {
+      "skill_type": "EXTREME_STAND_OR_INVERT",
+      "label": "UnassistedRise[snake_8] part=0.03->0.88m top=0.88m CoM=0.42m (F=0)",
+      "score": 1.5051,
+      "body_elev_m": 0.514,
+      "part_elev_m": 0.877,
+      "metrics": {
+        "max_com_elev_m": 0.4216,
+        "end_com_elev_m": 0.4196,
+        "net_com_travel_m": 0.5682,
+        "air_s": 0.28,
+        "max_air_clear_cm": 1.66,
+        "max_axis_rot_deg": 1275.8,
+        "tail_body_rms_mps": 0.2781,
+        "worst_pen_cm": 0.52
+      }
+    },
+    {
+      "skill_type": "POINT_TRANSITION",
+      "label": "TransitionHold[snake_head] -> (+0.35,-0.00,+0.05m) in 4.24s",
+      "score": 0.5559,
+      "body_elev_m": 0.0562,
+      "part_elev_m": 0.051,
+      "metrics": {
+        "max_com_elev_m": 0.1354,
+        "end_com_elev_m": 0.054,
+        "net_com_travel_m": 0.1911,
+        "air_s": 0.04,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 84.7,
+        "tail_body_rms_mps": 0.0342,
+        "worst_pen_cm": 0.65
+      }
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[snake_5] partElev=0.37m bodyElev=0.30m (2.2s F=0)",
+      "score": 0.4805,
+      "body_elev_m": 0.2967,
+      "part_elev_m": 0.3676,
+      "metrics": {}
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[snake_7] partElev=0.27m bodyElev=0.14m (2.2s F=0)",
+      "score": 0.2781,
+      "body_elev_m": 0.1411,
+      "part_elev_m": 0.274,
+      "metrics": {}
+    }
+  ]
+}

@@ -1,0 +1,471 @@
+{
+  "robot": "humanoid_neck",
+  "num_geoms_G": 15,
+  "geom_names": [
+    "pelvis",
+    "torso",
+    "head",
+    "l_uarm",
+    "l_farm",
+    "l_hand",
+    "r_uarm",
+    "r_farm",
+    "r_hand",
+    "l_thigh",
+    "l_shin",
+    "l_foot",
+    "r_thigh",
+    "r_shin",
+    "r_foot"
+  ],
+  "L_span_m": 1.197,
+  "latest_round": 7,
+  "total_ppo_steps": 159252480,
+  "summary": {
+    "round": 7,
+    "steps": 159252480,
+    "wall_s": 571.0,
+    "n_postures": 70,
+    "n_postures_with_waypoints": 118,
+    "n_elevated_postures_35cm": 19,
+    "n_skills_total": 108,
+    "skills_by_type": {
+      "HANG_AND_STAND": 24,
+      "EXTREME_STAND_OR_INVERT": 20,
+      "AIRBORNE_LEAP": 21,
+      "FAST_LOCOMOTION": 18,
+      "ACROBATIC_SPIN_OR_FLIP": 21,
+      "POINT_TRANSITION": 4
+    },
+    "records": {
+      "max_balanced_body_elev_m": 0.696,
+      "max_balanced_part_elev_m": 1.235,
+      "max_airborne_clear_cm": 67.7,
+      "max_locomotion_travel_m": 6.52,
+      "max_acrobatic_rot_deg": 1185.3
+    },
+    "ppo": {
+      "round_holds": 48355,
+      "round_hold_rate": 0.182,
+      "mean_r": 4.569,
+      "round_wall_s": 567.6,
+      "r_goal": "NAIVE_FULL",
+      "hold_surv_all": "53/70",
+      "hold_surv_elev35": "5/19",
+      "closed_loop_eval_solved": "5/18",
+      "closed_loop_eval_rate": 0.2778,
+      "closed_loop_med_err_cm": 10.37
+    }
+  },
+  "top_discovered_skills": [
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=1 rot=1185deg tailSpd=0.08m/s",
+      "score": 6.585,
+      "body_elev_m": 0.178,
+      "part_elev_m": 0.1571,
+      "metrics": {
+        "max_com_elev_m": 0.2935,
+        "net_com_travel_m": 0.2227,
+        "air_s": 0.08,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 1185.3,
+        "tail_body_rms_mps": 0.0805
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "UprightStride dist=6.52m (1.54m/s, endCoM=0.40m, F=0)",
+      "score": 6.0505,
+      "body_elev_m": 0.3842,
+      "part_elev_m": 0.42,
+      "metrics": {
+        "max_com_elev_m": 0.6809,
+        "end_com_elev_m": 0.4011,
+        "net_com_travel_m": 6.5245,
+        "air_s": 0.16,
+        "max_air_clear_cm": 13.96,
+        "max_axis_rot_deg": 355.8,
+        "tail_body_rms_mps": 2.666,
+        "worst_pen_cm": 0.63
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "UprightStride dist=5.57m (1.31m/s, endCoM=0.44m, F=0)",
+      "score": 5.2553,
+      "body_elev_m": 0.3821,
+      "part_elev_m": 0.3128,
+      "metrics": {
+        "max_com_elev_m": 0.5573,
+        "end_com_elev_m": 0.439,
+        "net_com_travel_m": 5.5726,
+        "air_s": 0.2,
+        "max_air_clear_cm": 2.9,
+        "max_axis_rot_deg": 692.5,
+        "tail_body_rms_mps": 1.994,
+        "worst_pen_cm": 0.91
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=6.19m (1.46m/s, F=0)",
+      "score": 5.1671,
+      "body_elev_m": 0.2306,
+      "part_elev_m": 0.2217,
+      "metrics": {
+        "max_com_elev_m": 0.5175,
+        "net_com_travel_m": 6.1852,
+        "air_s": 0.2,
+        "max_air_clear_cm": 3.62,
+        "max_axis_rot_deg": 673.4,
+        "tail_body_rms_mps": 2.1113
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=1 rot=924deg tailSpd=0.12m/s",
+      "score": 5.1306,
+      "body_elev_m": 0.2016,
+      "part_elev_m": 0.2057,
+      "metrics": {
+        "max_com_elev_m": 0.364,
+        "end_com_elev_m": 0.2047,
+        "net_com_travel_m": 0.9733,
+        "air_s": 0.08,
+        "max_air_clear_cm": 2.88,
+        "max_axis_rot_deg": 923.5,
+        "tail_body_rms_mps": 0.1234,
+        "worst_pen_cm": 0.17
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=1 rot=898deg tailSpd=0.07m/s",
+      "score": 4.9911,
+      "body_elev_m": 0.1491,
+      "part_elev_m": 0.1474,
+      "metrics": {
+        "max_com_elev_m": 0.3117,
+        "end_com_elev_m": 0.1552,
+        "net_com_travel_m": 0.465,
+        "air_s": 0.12,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 898.4,
+        "tail_body_rms_mps": 0.0713,
+        "worst_pen_cm": 0.13
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=5.75m (1.36m/s, F=0)",
+      "score": 4.8009,
+      "body_elev_m": 0.2969,
+      "part_elev_m": 0.2786,
+      "metrics": {
+        "max_com_elev_m": 0.5929,
+        "net_com_travel_m": 5.7469,
+        "air_s": 0.12,
+        "max_air_clear_cm": 3.4,
+        "max_axis_rot_deg": 418.2,
+        "tail_body_rms_mps": 1.6738
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=857deg tailSpd=0.22m/s",
+      "score": 4.7594,
+      "body_elev_m": 0.1371,
+      "part_elev_m": 0.1112,
+      "metrics": {
+        "max_com_elev_m": 0.57,
+        "end_com_elev_m": 0.109,
+        "net_com_travel_m": 2.972,
+        "air_s": 0.12,
+        "max_air_clear_cm": 0.13,
+        "max_axis_rot_deg": 856.7,
+        "tail_body_rms_mps": 0.221,
+        "worst_pen_cm": 0.43
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=838deg tailSpd=0.09m/s",
+      "score": 4.6544,
+      "body_elev_m": 0.1317,
+      "part_elev_m": 0.1634,
+      "metrics": {
+        "max_com_elev_m": 0.6809,
+        "end_com_elev_m": 0.1488,
+        "net_com_travel_m": 2.3141,
+        "air_s": 0.12,
+        "max_air_clear_cm": 2.91,
+        "max_axis_rot_deg": 837.8,
+        "tail_body_rms_mps": 0.0943,
+        "worst_pen_cm": 0.38
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "UprightStride dist=4.84m (1.14m/s, endCoM=0.37m, F=0)",
+      "score": 4.644,
+      "body_elev_m": 0.3696,
+      "part_elev_m": 0.3626,
+      "metrics": {
+        "max_com_elev_m": 0.5453,
+        "end_com_elev_m": 0.3661,
+        "net_com_travel_m": 4.8408,
+        "air_s": 0.28,
+        "max_air_clear_cm": 16.18,
+        "max_axis_rot_deg": 212.1,
+        "tail_body_rms_mps": 1.9786,
+        "worst_pen_cm": 0.37
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=5.52m (1.30m/s, endCoM=0.25m, F=0)",
+      "score": 4.6144,
+      "body_elev_m": 0.2744,
+      "part_elev_m": 0.1758,
+      "metrics": {
+        "max_com_elev_m": 0.3206,
+        "end_com_elev_m": 0.251,
+        "net_com_travel_m": 5.5237,
+        "air_s": 0.2,
+        "max_air_clear_cm": 3.45,
+        "max_axis_rot_deg": 667.3,
+        "tail_body_rms_mps": 2.0737,
+        "worst_pen_cm": 0.67
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "UprightStride dist=4.78m (1.13m/s, endCoM=0.44m, F=0)",
+      "score": 4.593,
+      "body_elev_m": 0.3848,
+      "part_elev_m": 0.3017,
+      "metrics": {
+        "max_com_elev_m": 0.488,
+        "end_com_elev_m": 0.4386,
+        "net_com_travel_m": 4.7798,
+        "air_s": 0.12,
+        "max_air_clear_cm": 1.35,
+        "max_axis_rot_deg": 575.4,
+        "tail_body_rms_mps": 1.9489,
+        "worst_pen_cm": 0.48
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=826deg tailSpd=0.15m/s",
+      "score": 4.5911,
+      "body_elev_m": 0.1832,
+      "part_elev_m": 0.1409,
+      "metrics": {
+        "max_com_elev_m": 0.4955,
+        "end_com_elev_m": 0.1351,
+        "net_com_travel_m": 2.3042,
+        "air_s": 0.04,
+        "max_air_clear_cm": 2.87,
+        "max_axis_rot_deg": 826.4,
+        "tail_body_rms_mps": 0.1517,
+        "worst_pen_cm": 0.54
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "UprightStride dist=4.74m (1.12m/s, endCoM=0.39m, F=0)",
+      "score": 4.5597,
+      "body_elev_m": 0.321,
+      "part_elev_m": 0.361,
+      "metrics": {
+        "max_com_elev_m": 0.4895,
+        "end_com_elev_m": 0.3914,
+        "net_com_travel_m": 4.74,
+        "air_s": 0.12,
+        "max_air_clear_cm": 3.55,
+        "max_axis_rot_deg": 586.1,
+        "tail_body_rms_mps": 1.9001,
+        "worst_pen_cm": 0.64
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=5.42m (1.28m/s, F=0)",
+      "score": 4.5295,
+      "body_elev_m": 0.2795,
+      "part_elev_m": 0.2455,
+      "metrics": {
+        "max_com_elev_m": 0.412,
+        "net_com_travel_m": 5.422,
+        "air_s": 0.16,
+        "max_air_clear_cm": 1.15,
+        "max_axis_rot_deg": 492.6,
+        "tail_body_rms_mps": 1.9861
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=795deg tailSpd=0.05m/s",
+      "score": 4.4183,
+      "body_elev_m": 0.1686,
+      "part_elev_m": 0.1812,
+      "metrics": {
+        "max_com_elev_m": 0.5459,
+        "net_com_travel_m": 2.3208,
+        "air_s": 0.12,
+        "max_air_clear_cm": 2.6,
+        "max_axis_rot_deg": 795.3,
+        "tail_body_rms_mps": 0.0488
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=1 rot=774deg tailSpd=0.17m/s",
+      "score": 4.3011,
+      "body_elev_m": 0.1015,
+      "part_elev_m": 0.1003,
+      "metrics": {
+        "max_com_elev_m": 0.2757,
+        "net_com_travel_m": 0.5828,
+        "air_s": 0.16,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 774.2,
+        "tail_body_rms_mps": 0.1733
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=762deg tailSpd=0.14m/s",
+      "score": 4.2339,
+      "body_elev_m": 0.1871,
+      "part_elev_m": 0.2358,
+      "metrics": {
+        "max_com_elev_m": 0.5924,
+        "end_com_elev_m": 0.2086,
+        "net_com_travel_m": 2.4952,
+        "air_s": 0.08,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 762.1,
+        "tail_body_rms_mps": 0.1392,
+        "worst_pen_cm": 0.39
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=4.92m (1.16m/s, endCoM=0.33m, F=0)",
+      "score": 4.106,
+      "body_elev_m": 0.2752,
+      "part_elev_m": 0.3033,
+      "metrics": {
+        "max_com_elev_m": 0.4865,
+        "end_com_elev_m": 0.3313,
+        "net_com_travel_m": 4.9151,
+        "air_s": 0.08,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 644.8,
+        "tail_body_rms_mps": 1.9657,
+        "worst_pen_cm": 0.6
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=4.86m (1.15m/s, endCoM=0.32m, F=0)",
+      "score": 4.0623,
+      "body_elev_m": 0.328,
+      "part_elev_m": 0.4326,
+      "metrics": {
+        "max_com_elev_m": 0.4583,
+        "end_com_elev_m": 0.3243,
+        "net_com_travel_m": 4.8628,
+        "air_s": 0.08,
+        "max_air_clear_cm": 1.43,
+        "max_axis_rot_deg": 594.5,
+        "tail_body_rms_mps": 2.3025,
+        "worst_pen_cm": 0.68
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=4.85m (1.14m/s, endCoM=0.17m, F=0)",
+      "score": 4.0527,
+      "body_elev_m": 0.2206,
+      "part_elev_m": 0.2251,
+      "metrics": {
+        "max_com_elev_m": 0.3612,
+        "end_com_elev_m": 0.1705,
+        "net_com_travel_m": 4.8513,
+        "air_s": 0.12,
+        "max_air_clear_cm": 2.35,
+        "max_axis_rot_deg": 677.2,
+        "tail_body_rms_mps": 2.0047,
+        "worst_pen_cm": 0.74
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=4.82m (1.14m/s, endCoM=0.22m, F=0)",
+      "score": 4.0297,
+      "body_elev_m": 0.211,
+      "part_elev_m": 0.2456,
+      "metrics": {
+        "max_com_elev_m": 0.2982,
+        "end_com_elev_m": 0.2195,
+        "net_com_travel_m": 4.8237,
+        "air_s": 0.08,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 755.7,
+        "tail_body_rms_mps": 1.8324,
+        "worst_pen_cm": 0.54
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=2 rot=716deg tailSpd=0.02m/s",
+      "score": 3.9778,
+      "body_elev_m": 0.1044,
+      "part_elev_m": 0.1434,
+      "metrics": {
+        "max_com_elev_m": 0.6065,
+        "net_com_travel_m": 1.9427,
+        "air_s": 0.08,
+        "max_air_clear_cm": 2.88,
+        "max_axis_rot_deg": 716.0,
+        "tail_body_rms_mps": 0.0229
+      }
+    },
+    {
+      "skill_type": "FAST_LOCOMOTION",
+      "label": "FastLocomotion dist=4.69m (1.11m/s, F=0)",
+      "score": 3.9212,
+      "body_elev_m": 0.209,
+      "part_elev_m": 0.21,
+      "metrics": {
+        "max_com_elev_m": 0.3655,
+        "net_com_travel_m": 4.6939,
+        "air_s": 0.16,
+        "max_air_clear_cm": 2.88,
+        "max_axis_rot_deg": 784.3,
+        "tail_body_rms_mps": 1.5863
+      }
+    },
+    {
+      "skill_type": "ACROBATIC_SPIN_OR_FLIP",
+      "label": "AcrobaticRotation axis=1 rot=671deg tailSpd=0.10m/s",
+      "score": 3.7294,
+      "body_elev_m": 0.1184,
+      "part_elev_m": 0.0698,
+      "metrics": {
+        "max_com_elev_m": 0.2712,
+        "end_com_elev_m": 0.0904,
+        "net_com_travel_m": 0.6703,
+        "air_s": 0.08,
+        "max_air_clear_cm": 0.0,
+        "max_axis_rot_deg": 671.3,
+        "tail_body_rms_mps": 0.1025,
+        "worst_pen_cm": 0.17
+      }
+    }
+  ]
+}
