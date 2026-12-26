@@ -1,0 +1,275 @@
+{
+  "scale": {
+    "robot": "humanoid_neck",
+    "mass_kg": 20.5,
+    "gravity": 9.81,
+    "weight_n": 201.10500000000002,
+    "L_span": 1.197046548474421,
+    "z_floor": 0.0,
+    "tau_0": 0.34931804079712603,
+    "v_0": 3.4268099802198067,
+    "dt": 0.04,
+    "H_mpc": 29,
+    "K_knots": 7,
+    "pos_tol": 0.05027595503592569,
+    "v_calm": 0.3426809980219807,
+    "hold_ticks": 26,
+    "tau_fat": 2.0959082447827564,
+    "act_dim": 18,
+    "nq": 25,
+    "nv": 24,
+    "n_links": 13,
+    "n_geoms": 15,
+    "n_touch": 19,
+    "has_freejoint": true,
+    "voronoi_rad": 0.75,
+    "r_funnel": 0.64
+  },
+  "parameters": [
+    {
+      "symbol": "tau_0",
+      "value": 0.3493,
+      "unit": "s",
+      "category": "first_principles",
+      "formula": "sqrt(L_span / g)",
+      "meaning": "Natural inverted-pendulum / gravitational fall timescale",
+      "cleanup_note": "Exact dimensional analysis; zero magic constants."
+    },
+    {
+      "symbol": "v_0",
+      "value": 3.4268,
+      "unit": "m/s",
+      "category": "first_principles",
+      "formula": "sqrt(g * L_span)",
+      "meaning": "Natural ballistic velocity scale",
+      "cleanup_note": "Exact dimensional analysis; zero magic constants."
+    },
+    {
+      "symbol": "W_0",
+      "value": 201.105,
+      "unit": "N",
+      "category": "first_principles",
+      "formula": "M_body * g",
+      "meaning": "Body weight normalizing contact forces & pain",
+      "cleanup_note": "Exact physics from MuJoCo model masses."
+    },
+    {
+      "symbol": "H_mpc",
+      "value": 29,
+      "unit": "ticks",
+      "category": "semi_principled",
+      "formula": "clip(round(3.3 * tau_0 / dt), 24, 36)",
+      "meaning": "Dial-MPC planning horizon (~1.1-1.4s)",
+      "cleanup_note": "3.3*tau_0 covers fall+recovery cycle; bounds [24,36] are compute caps."
+    },
+    {
+      "symbol": "K_knots",
+      "value": 7,
+      "unit": "knots",
+      "category": "heuristic_magic_number",
+      "formula": "7",
+      "meaning": "Linear spline control knots over horizon H_mpc (~0.18-0.22s spacing)",
+      "cleanup_note": "Later derive from actuator bandwidth / Nyquist frequency."
+    },
+    {
+      "symbol": "pos_tol",
+      "value": 0.0503,
+      "unit": "m",
+      "category": "semi_principled",
+      "formula": "0.042 * L_span",
+      "meaning": "Spatial target hold tolerance (~5cm on humanoid_neck)",
+      "cleanup_note": "Constant 0.042 chosen to match earlier 5cm humanoid benchmark."
+    },
+    {
+      "symbol": "v_calm",
+      "value": 0.3427,
+      "unit": "m/s",
+      "category": "semi_principled",
+      "formula": "0.10 * v_0",
+      "meaning": "Calm hold velocity threshold (~0.34 m/s on humanoid_neck)",
+      "cleanup_note": "Dimensionless fraction 0.10 of ballistic speed."
+    },
+    {
+      "symbol": "hold_ticks",
+      "value": 26,
+      "unit": "ticks",
+      "category": "semi_principled",
+      "formula": "max(25, round(3.0 * tau_0 / dt))",
+      "meaning": "Continuous settle/hold duration (~1.0s on humanoid_neck)",
+      "cleanup_note": "Requires balancing for 3 pendulum fall times."
+    },
+    {
+      "symbol": "tau_fat",
+      "value": 2.0959,
+      "unit": "s",
+      "category": "heuristic_magic_number",
+      "formula": "6.0 * tau_0",
+      "meaning": "Fatigue leaky-integrator time constant",
+      "cleanup_note": "Replace with thermal/muscle-model constant if hardware model available."
+    },
+    {
+      "symbol": "psi_vel_weight",
+      "value": 0.3,
+      "unit": "dimless",
+      "category": "heuristic_magic_number",
+      "formula": "0.30",
+      "meaning": "Velocity weight relative to normalized positions/angles in descriptor psi",
+      "cleanup_note": "Prioritizes static posture identity over transient speed; sensitivity sweep TBD."
+    },
+    {
+      "symbol": "psi_contact_weight",
+      "value": 0.35,
+      "unit": "dimless",
+      "category": "heuristic_magic_number",
+      "formula": "0.35",
+      "meaning": "Binary contact-mode weight in descriptor psi",
+      "cleanup_note": "Separates contact topologies (e.g. supine vs tripod vs bipedal)."
+    },
+    {
+      "symbol": "contact_thresh_ratio",
+      "value": 0.05,
+      "unit": "F / W_0",
+      "category": "heuristic_magic_number",
+      "formula": "touch > 0.05 * W_0",
+      "meaning": "Binary load threshold defining active physical contact",
+      "cleanup_note": "Rejects grazing noise; replace with sensor noise floor when noisy."
+    },
+    {
+      "symbol": "voronoi_rad",
+      "value": 0.75,
+      "unit": "psi_dist",
+      "category": "auto_calibrated",
+      "formula": "0.38 * median_pairwise_psi_dist(random_probe)",
+      "meaning": "Minimum invariant posture separation for admitting a new hub",
+      "cleanup_note": "Fraction 0.38 controls atlas resolution (45-65 hubs); scale-free across bodies."
+    },
+    {
+      "symbol": "r_funnel",
+      "value": 0.64,
+      "unit": "psi_dist",
+      "category": "auto_calibrated",
+      "formula": "0.85 * voronoi_rad",
+      "meaning": "Capture basin radius for hub-to-hub transition success",
+      "cleanup_note": "Slightly tighter than voronoi_rad so transitions clearly enter hub basin."
+    },
+    {
+      "symbol": "mpc_cost_temp",
+      "value": 0.25,
+      "unit": "z_score",
+      "category": "semi_principled",
+      "formula": "softmax(-z_scored_cost / 0.25)",
+      "meaning": "MPPI softmax temperature after per-beam z-scoring",
+      "cleanup_note": "Z-scoring removes task cost scale sensitivity; 0.25 concentrates mass on top ~5% elites."
+    },
+    {
+      "symbol": "noise_levels",
+      "value": [
+        0.0,
+        0.05,
+        0.15,
+        0.3,
+        0.55
+      ],
+      "unit": "sigma",
+      "category": "heuristic_magic_number",
+      "formula": "[0.00, 0.05, 0.15, 0.30, 0.55]",
+      "meaning": "Five-level noise/gust robustness hierarchy sweep",
+      "cleanup_note": "Spans deterministic (0) to severe storm/malfunction (0.55)."
+    },
+    {
+      "symbol": "motor_noise_scale",
+      "value": 0.45,
+      "unit": "act/sigma",
+      "category": "heuristic_magic_number",
+      "formula": "motor_noise = 0.45 * sigma",
+      "meaning": "Action-space tremor amplitude per unit sigma",
+      "cleanup_note": "At sigma=0.55, tremor std is ~0.25 of full actuator range."
+    },
+    {
+      "symbol": "p_gust",
+      "value": 0.2,
+      "unit": "prob/tick",
+      "category": "heuristic_magic_number",
+      "formula": "0.20 (when sigma > 0)",
+      "meaning": "Per-tick probability of an impulsive external push/ground-shake gust",
+      "cleanup_note": "Corresponds to ~5 random impulses per second."
+    },
+    {
+      "symbol": "gust_lin_scale",
+      "value": 0.55,
+      "unit": "v_0/sigma",
+      "category": "semi_principled",
+      "formula": "0.55 * sigma * v_0",
+      "meaning": "Linear horizontal gust velocity impulse scale",
+      "cleanup_note": "Scaled by ballistic v_0 so identical sigma means comparable relative push."
+    },
+    {
+      "symbol": "gust_ang_scale",
+      "value": 0.85,
+      "unit": "(1/tau_0)/sigma",
+      "category": "semi_principled",
+      "formula": "0.85 * sigma / tau_0",
+      "meaning": "Angular gust velocity impulse scale",
+      "cleanup_note": "Scaled by 1/tau_0 so identical sigma means comparable relative topple."
+    },
+    {
+      "symbol": "hub_survive_thresh",
+      "value": 0.7,
+      "unit": "prob",
+      "category": "heuristic_magic_number",
+      "formula": "survive_rate >= 0.70",
+      "meaning": "Minimum survival fraction across trials for a hub to survive at noise sigma",
+      "cleanup_note": "Defines Noise-Robustness Filtration level membership."
+    },
+    {
+      "symbol": "edge_survive_thresh",
+      "value": 0.6,
+      "unit": "prob",
+      "category": "heuristic_magic_number",
+      "formula": "p_succ >= 0.60",
+      "meaning": "Minimum reliability for an edge to enter the deterministic viable graph",
+      "cleanup_note": "Continuous p_succ is still used in Blahut-Arimoto empowerment."
+    },
+    {
+      "symbol": "curiosity_mix_4way",
+      "value": [
+        0.375,
+        0.25,
+        0.1875,
+        0.1875
+      ],
+      "unit": "frac",
+      "category": "heuristic_magic_number",
+      "formula": "37.5% altitude_unpinned / 25% puppet_3d / 18.75% voronoi / 18.75% contact",
+      "meaning": "Stage 1 v2 4-way curiosity wave beam allocation",
+      "cleanup_note": "Unpinned altitude unlocks vertical equilibria (kneel/headstand/stand) without upright heuristics."
+    },
+    {
+      "symbol": "fps_potential_weight",
+      "value": 3.0,
+      "unit": "psi_dist / (z/L)",
+      "category": "semi_principled",
+      "formula": "feat = [psi_geom, 3.0 * com_z / L_span]",
+      "meaning": "Dimensionless gravitational potential weight in Farthest-Point Sampling",
+      "cleanup_note": "Balances full-body posture novelty against gravitational potential diversity across hubs."
+    },
+    {
+      "symbol": "glitch_root_spd_mult",
+      "value": 10.0,
+      "unit": "v_0",
+      "category": "semi_principled",
+      "formula": "root_spd > 10.0 * v_0",
+      "meaning": "Physical sanity guard rejecting solver explosions/tunneling",
+      "cleanup_note": "10*v_0 is ~34 m/s on humanoid_neck; far above real locomotion."
+    },
+    {
+      "symbol": "glitch_min_z_margin",
+      "value": -0.015,
+      "unit": "m",
+      "category": "heuristic_magic_number",
+      "formula": "min_body_z < z_floor - 0.015",
+      "meaning": "Floor penetration guard rejecting tunneling exploits",
+      "cleanup_note": "Slightly looser than -0.005 to allow normal MuJoCo soft-contact deflection."
+    }
+  ]
+}
