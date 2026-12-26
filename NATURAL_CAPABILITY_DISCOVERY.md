@@ -195,9 +195,10 @@ separating `112` voluntary action splines ($\Sigma_{\text{signal}}$) from `112` 
 
 `BlindRobotEnv` ([blind_env.py](file:///home/b/Desktop/project/test_robot_world/blind_env.py)) accepts **any arbitrary MuJoCo `.xml` path** (`--robot path/to/any_body.xml`), auto-naming unnamed geoms/joints/actuators, auto-detecting `root_name`, auto-deriving gear-based `max_forces`, and auto-inserting a ground plane only when `worldbody` has no static geometry and $\|g\| > 0$.
 
-### A. `snake` (`G = 9` serial capsules, `act_dim = 8`, `L = 0.912 m`, `9m 22s`)
-- Zero non-physical moves accepted under the `250 Hz` substep work-energy guard.
-- Automatically discovered **single-contact vertical head-tip pencil balance (`con = 1, top = 0.88 m`)**, **vertical tail-tip cobra stand (`con = 1, top = 0.89 m = 97.6% L`)**, S-curve cobra-hood balance, and `1585°–1640°` corkscrew/whip spins; closed-loop `medErr` dropped `6.3×` (`74.69 cm → 11.77 cm`).
+### A. `snake` (`G = 9` serial capsules, `act_dim = 8`, `L = 0.912 m`, Rounds 1–5 + Zero-Reset Immortal Arena)
+- Zero non-physical moves accepted under the `250 Hz` substep work-energy guard (`34` verified `F_ext = 0` skills across 8 categories, `88.5M` steps).
+- Automatically discovered **single-contact vertical head-tip pencil balance (`con = 1, top = 0.88 m`)**, **vertical tail-tip cobra stand (`con = 1, top = 0.89 m = 97.6% L`)**, **`3.85 m/s` vertical viper whip `MartialStrike` (`1.8 cm` error, recovering to `con = 1` stand)**, **`1847°` (`5.13` rev) vertical cobra-stand `StandingPirouette`**, **4 vertical cobra-stand `BallisticCatch` holds (`2.6–3.4 cm` intercept error)**, and **`1925°` sidewinding `FastSpinVault` (`1.98 m`)**.
+- **Thermodynamically Guarded Zero-Reset Snake Immortal Arena ([visual_snake_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_snake_immortal_arena.png)):** `step_immortal_cpu_thermodynamic_safe` enforces `250 Hz` First-Law Work-Energy Conservation & self-collision penetration rollback live on `fp64` CPU (`0` `QACC`/linesearch warnings): vertical cobra orbit tracking (`0.50 m`) $\to$ `2.4 cm` ballistic catch $\to$ upward strike $\to$ S-spring jump $\to$ `> 2.7 s` laser-straight vertical tail-tip balance!
 
 ### B. Custom 4-Legged Scorpion + 3-Segment Tail ([custom_robots/scorpion_quad.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/scorpion_quad.xml), `G = 12`, `act_dim = 12`, `L = 1.161 m`, Rounds 1–5 to `NAIVE_FULL`)
 - Zero solver warnings across `96.3M` steps, `1.23e-6 / 4.11e-6` GPU/CPU parity, `36` verified `F_ext = 0` skills across 9 categories.

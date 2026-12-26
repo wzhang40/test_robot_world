@@ -32,5 +32,8 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/triped_alien_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/triped_immortal_arena_showcase.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/triped_discovered_skills.npz
-.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/triped_standby_empowerment_playable.npz
+# 7) Limbless Snake (Unified 14-Category Round 5: 3.85 m/s viper strike, 1847 deg cobra pirouette, 2.4 cm catch & Zero-Reset Immortal Arena!)
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/snake_r5_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/snake_immortal_arena_showcase.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/snake_r5_discovered_skills.npz
 ```

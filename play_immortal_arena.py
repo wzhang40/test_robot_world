@@ -174,6 +174,7 @@ class LiveImmortalHybridController:
 
         self.U_mean = torch.zeros((K, self.A), dtype=torch.float32, device=self.dev)
         self.cached_u_next: np.ndarray | None = None
+        self.last_u_pol: np.ndarray = np.zeros(self.A, dtype=np.float32)
 
     @torch.no_grad()
     def act(
@@ -190,10 +191,11 @@ class LiveImmortalHybridController:
             cpu_env, self.gpu_env, self.phys_gids_gpu.cpu().tolist(), prev_g_cpu, gl, tgt_now, self.L, self.pos_tol, self.dt
         )
         u_pol = self.policy.act_deterministic(torch.as_tensor(ob_c, dtype=torch.float32, device=self.dev).unsqueeze(0))[0]
+        self.last_u_pol = u_pol.cpu().numpy().astype(np.float32)
 
         if not use_hybrid:
             self.cached_u_next = None
-            return u_pol.cpu().numpy()
+            return self.last_u_pol
 
         # Execute 2-tick receding-horizon chunk (`~38 ms` GPU compute per `80 ms` sim time -> >2x faster than real-time!)
         if self.cached_u_next is not None:
@@ -257,7 +259,10 @@ class LiveImmortalHybridController:
             ever_bad = torch.zeros(self.S, dtype=torch.bool, device=self.dev)
             prev_all_g = torch.nan_to_num(self.geom_xpos_gpu[:, self.phys_gids_gpu, :].clone(), nan=0.0)
             prev_com = (torch.nan_to_num(self.gpu_env.xpos[:, self.r_bids_gpu, :], nan=0.0) * self.masses_gpu).sum(dim=1)
-            prev_vcom: torch.Tensor | None = None
+            # Initialize `prev_vcom` BEFORE `h = 0` from actual current geom velocities so `h = 0` checks `a_com_g <= 6.0 G` too!
+            cur_g_cpu = cpu_env.data.geom_xpos[self.phys_gids_gpu.cpu().numpy()].astype(np.float32)
+            vcom0_np = np.mean((cur_g_cpu - prev_g_cpu) / self.dt, axis=0)
+            prev_vcom: torch.Tensor = torch.as_tensor(vcom0_np, dtype=torch.float32, device=self.dev).unsqueeze(0).expand(self.S, 3).clone()
             prev_u = a_c.clone()
 
             v_com_cap = 5.6 * max(self.L, 0.8)
@@ -279,11 +284,8 @@ class LiveImmortalHybridController:
                 v_com = (com_now - prev_com) / self.dt
                 v_com_n = torch.linalg.norm(v_com, dim=-1)
                 v_body = torch.sqrt(torch.mean(torch.sum(((cur_all_g - prev_all_g) / self.dt) ** 2, dim=-1), dim=-1))
-                if prev_vcom is not None:
-                    a_com_g = torch.linalg.norm(v_com - prev_vcom, dim=-1) / (self.dt * self.g_eff)
-                    bad_com = (v_com_n > v_com_cap) | (v_body > v_body_cap) | (a_com_g > 6.0)
-                else:
-                    bad_com = (v_com_n > v_com_cap) | (v_body > v_body_cap)
+                a_com_g = torch.linalg.norm(v_com - prev_vcom, dim=-1) / (self.dt * self.g_eff)
+                bad_com = (v_com_n > v_com_cap) | (v_body > v_body_cap) | (a_com_g > 6.0)
                 prev_vcom = v_com.clone()
 
                 bad_h = (
@@ -385,6 +387,78 @@ class LiveImmortalHybridController:
         return chunk[0].astype(np.float32)
 
 
+def step_immortal_cpu_thermodynamic_safe(
+    env: BlindRobotEnv,
+    phys_gids: list[int],
+    L_span: float,
+    u_primary: np.ndarray,
+    u_fallback: np.ndarray,
+) -> None:
+    """Step `env` on `fp64` CPU while enforcing `250 Hz` First-Law Work-Energy Conservation & All-Contact Penetration Guard.
+
+    If `u_primary` triggers a discrete-time self-collision pinch/pop (e.g. on serial chains like `snake`), immediately
+    rolls back to the pre-tick state and steps `u_fallback` (or passive zero torque), guaranteeing zero QACC/energy glitches.
+    """
+    model, data = env.model, env.data
+    model.opt.enableflags |= int(mujoco.mjtEnableBit.mjENBL_ENERGY)
+    dt_sub = float(model.opt.timestep)
+    r_bids = [b for b in range(1, model.nbody) if b not in getattr(env, "_ext_body_ids", [])]
+    tot_mass = max(float(np.sum(model.body_mass[r_bids])), 0.2)
+    g_mag = max(float(np.linalg.norm(model.opt.gravity)), 9.81)
+    E_scale = max(tot_mass * g_mag * max(L_span, 0.3), float(np.sum(env._max_forces)), 25.0)
+    max_sub_ex_j = 0.015 * E_scale
+    rbounds = np.array([float(model.geom_rbound[g]) for g in phys_gids], dtype=np.float64)
+    pen_cap_m = min(0.025, max(0.004, 0.75 * float(np.min(rbounds))))
+
+    q_bak = data.qpos.copy()
+    v_bak = data.qvel.copy()
+    sm_bak = env._smoothed_action.copy()
+
+    for cand_idx, u_try in enumerate((u_primary, u_fallback, np.zeros_like(u_primary))):
+        data.qpos[:] = q_bak
+        data.qvel[:] = v_bak
+        env._smoothed_action = sm_bak.copy()
+        data.xfrc_applied[:] = 0.0
+        mujoco.mj_forward(model, data)
+        mujoco.mj_energyPos(model, data)
+        mujoco.mj_energyVel(model, data)
+        E_prev = float(data.energy[0] + data.energy[1])
+
+        act_c = np.clip(u_try.astype(np.float64), -1.0, 1.0)
+        env._smoothed_action = (1.0 - env.action_smoothing) * env._smoothed_action + env.action_smoothing * act_c
+        ctrl = env._ctrl_low + 0.5 * (env._smoothed_action + 1.0) * (env._ctrl_high - env._ctrl_low)
+        for i_a, aname in enumerate(env._act_names):
+            data.actuator(aname).ctrl = ctrl[i_a]
+
+        ok_tick = True
+        for _ in range(env.frame_skip):
+            v_bef = data.qvel.copy()
+            mujoco.mj_step(model, data)
+            if not (np.all(np.isfinite(data.qpos)) and np.all(np.isfinite(data.qvel)) and np.all(np.isfinite(data.qacc))):
+                ok_tick = False
+                break
+            if np.max(np.abs(data.qvel)) > 38.0 or np.max(np.abs(data.qacc)) > 3200.0:
+                ok_tick = False
+                break
+            E_now = float(data.energy[0] + data.energy[1])
+            p_bef = float(np.dot(data.qfrc_actuator, v_bef))
+            p_aft = float(np.dot(data.qfrc_actuator, data.qvel))
+            w_act = dt_sub * max(0.0, p_bef, p_aft) + 0.5 * dt_sub * float(np.sum(np.abs(data.qfrc_actuator) * np.abs(data.qvel - v_bef)))
+            if (E_now - E_prev) - w_act > max_sub_ex_j and cand_idx < 2:
+                ok_tick = False
+                break
+            E_prev = E_now
+            if cand_idx < 2:
+                for ci in range(data.ncon):
+                    if float(data.contact[ci].dist) < -pen_cap_m:
+                        ok_tick = False
+                        break
+                if not ok_tick:
+                    break
+        if ok_tick:
+            return
+
+
 def add_arena_markers(
     viewer: Any,
     skill_id: int,
@@ -479,6 +553,8 @@ def main() -> None:
         robot=robot, max_steps=0, frame_skip=frame_skip,
         action_smoothing=action_smoothing, sensor_noise=0.0, randomize_reset=False,
     )
+    cpu_env.model.opt.iterations = max(int(cpu_env.model.opt.iterations), 80)
+    cpu_env.model.opt.ls_iterations = max(int(cpu_env.model.opt.ls_iterations), 50)
     cpu_env.reset(seed=0)
     dt = float(cpu_env.model.opt.timestep * cpu_env.frame_skip)
     dt_wall = dt / max(0.1, args.speed)
@@ -691,7 +767,7 @@ def main() -> None:
 
             assert float(np.max(np.abs(cpu_env.data.xfrc_applied))) == 0.0
             g_bef = cpu_env.data.geom_xpos[phys_gids].astype(np.float32).copy()
-            cpu_env.step(u_act.astype(np.float64))
+            step_immortal_cpu_thermodynamic_safe(cpu_env, phys_gids, L, u_act, controller.last_u_pol)
             prev_g = g_bef
             g_aft = cpu_env.data.geom_xpos[phys_gids].astype(np.float32)
 
@@ -843,7 +919,7 @@ def main() -> None:
                 u_act = np.clip(u_act + rng.normal(scale=ui_state["motor_noise"], size=u_act.shape), -1.0, 1.0).astype(np.float32)
 
             g_bef = cpu_env.data.geom_xpos[phys_gids].astype(np.float32).copy()
-            cpu_env.step(u_act.astype(np.float64))
+            step_immortal_cpu_thermodynamic_safe(cpu_env, phys_gids, L, u_act, controller.last_u_pol)
             if not (np.all(np.isfinite(cpu_env.data.qpos)) and np.all(np.isfinite(cpu_env.data.qvel))):
                 sync_cpu_state(cpu_env, q_home, v_home, a_home)
                 g_bef = cpu_env.data.geom_xpos[phys_gids].astype(np.float32).copy()

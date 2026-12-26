@@ -161,6 +161,10 @@ class UniversalMjWarpEnv:
 
         cpu_env.close()
 
+        # Ensure sufficient constraint solver & linesearch iterations across all morphologies (e.g. serial chains like snake)
+        self.model.opt.iterations = max(int(self.model.opt.iterations), 80)
+        self.model.opt.ls_iterations = max(int(self.model.opt.ls_iterations), 50)
+
         # Upload model & allocate N parallel worlds on CUDA
         self.mjw_model = mjw.put_model(self.model)
         self.mjw_data = mjw.put_data(
