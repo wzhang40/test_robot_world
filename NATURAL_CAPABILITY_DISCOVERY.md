@@ -135,7 +135,8 @@ Runs 100% unassisted GPU Dial-MPC (`fast_plan_step_unassisted`, `xfrc_applied ==
 | **5** | `98.3M` | `83` | `63 (16)` | `0.40 L` | `624` | `43/63 (2/16)` | `34.11 cm` | **Tall bipedal boxer stance (`head = 1.03 m, bodyZ = 0.65 m`)**; supine → **`1.33 m` (`1.11 L`)** stand |
 | **6** | `125.8M` | `95` | `66 (18)` | `1.00 L` | `766–943` | `49/66 (4/18)` | `17.59 cm` | `UprightStride = 5.57 m (1.31 m/s)`; **closed-loop NN holds 2-foot stand & headstands for `3.0 s`** |
 | **7** | `159.3M` | `108` | `70 (19)` | `NAIVE_FULL` | `1,058` | `53/70 (5/19)` | `10.37 cm` | **`UprightStride = 6.52 m (1.54 m/s)`**; supine → hands-free headstand (`con = 1, top = 1.02 m`) |
-| **8 (Pain+Fatigue+Noise)** | **`186.8M`** | **`142`** | **`80 (27)`** | **`NAIVE_FULL`** | **`1,156–1,355`** | **`60/80 (10/27)`** | **`1.96 cm`** | **`5.3×` sharper closed-loop accuracy, `2×` elevated `3.0 s` balance, `-15.2%` pain, NN climbs into `0.96 m` headstand** |
+| **8 (Pain+Fatigue+Noise)** | `186.8M` | `142` | `80 (27)` | `NAIVE_FULL` | `1,156–1,355` | `60/80 (10/27)` | **`1.96 cm`** | **`5.3×` sharper closed-loop accuracy, `2×` elevated `3.0 s` balance, `-15.2%` pain, NN climbs into `0.96 m` headstand** |
+| **9 (Unified 14-Cat + P/F/N)** | **`214.3M`** | **`174`** | **`91 (34)`** | **`NAIVE_FULL`** | **`1,005–1,102`** | **`68/91 (15/34)`** | **`3.02 cm` (`EvalHold 8/18`)** | **`1908°` (`5.30` rev) headspin, `941°–978°` upright standing pirouettes, `2.65 m/s` (`4 mm`) kick, `7 mm` standing ballistic trap** |
 
 ---
 
@@ -164,12 +165,14 @@ Per project guidelines, every parameter and temporary numeric constant used in [
 
 ## 7. Combinatorial Multi-Axis Tricks, Dynamic Interaction, Immortal Arena & Stand-By Empowerment
 
-### A. Combinatorial Extreme Moves ([discover_combinatorial_and_empowerment.py](file:///home/b/Desktop/project/test_robot_world/discover_combinatorial_and_empowerment.py))
-Combining extreme axes simultaneously (`High + Spin`, `Air + Flip`, `Fast + Spin`, `Fast + High + Air`) on GPU Dial-MPC + `250 Hz` `fp64` thermodynamic CPU verification automatically discovered:
-- **`HighPirouette` (`High + Normal-Axis Spin`):** **`1283°` (`3.56` full rotations) breakdance headspin arresting cleanly in a hands-free vertical headstand (`con = 1, endCoM = 0.50–0.53 m, tailSpd = 0.14 m/s`)**!
-- **`FlipOrCartwheel` (`Air + Tangent-Axis Flip`):** **`746°–777°` flips/cartwheels** with `30.8–53.5 cm` zero-contact airborne flight clearance and `endCoM = 0.44 m` elevated landings.
-- **`FastSpinVault` (`Fast + Spin`):** **`5.32 m` vaulting travel while rotating `903°`** (`apexCoM = 0.68 m`).
-- **`HighBoundingRun` (`Fast + High + Air`):** **`4.80 m` (`1.20 m/s`) bounding run** with `29–36` airborne flight ticks.
+### A. Combinatorial Extreme & Dynamic Interaction Moves ([discover_combinatorial_and_empowerment.py](file:///home/b/Desktop/project/test_robot_world/discover_combinatorial_and_empowerment.py), Integrated into [natural_discovery_engine.py](file:///home/b/Desktop/project/test_robot_world/natural_discovery_engine.py))
+Combining extreme axes simultaneously (`High + Spin`, `Upright + Spin`, `Air + Flip`, `Fast + Spin`, `Fast + High + Air`, `MartialStrike`, `BallisticCatch`, and root-local `SE(3)` self-scaling `ExoticFreeze`) on GPU Dial-MPC + `250 Hz` `fp64` thermodynamic CPU verification automatically discovered on `humanoid_neck`:
+- **`StandingPirouette` (`Tall Upright + Normal-Axis Spin`):** **`941°–978°` (`2.72` full upright rotations)** pivoting on one foot at `meanElev = 0.54–0.57 m` and arresting tall on two feet at **`endCoM = 0.61–0.62 m` (`tailSpd = 0.16 m/s`)**!
+- **`HighPirouette` (`High + Normal-Axis Spin`):** **`1283°–1908°` (`5.30` full rotations) vertical breakdance headspin** arresting cleanly in a hands-free headstand (`con = 1, endCoM = 0.47–0.53 m`)!
+- **`MartialStrike` (`Explosive Distal Impact + Upright Recovery`):** **`2.65 m/s` capoeira handstand high-kick** whipping `r_foot` through the overhead 3D target pad within **`0.4 cm` (`4 mm`)** and holding balanced (`endCoM = 0.49 m`)!
+- **`BallisticCatch` (`Mid-Air Parabolic Intercept + Standing Hold`):** Standing upright on two feet (`endCoM = 0.52–0.61 m`) intercepting incoming ballistic projectiles within **`0.7 cm` (`7 mm`)** and holding steady (`holdErr = 3.5–4.3 cm`)!
+- **`FlipOrCartwheel` (`Air + Tangent-Axis Flip`):** **`746°–777°` flips/cartwheels** with `30.8–53.5 cm` zero-contact airborne flight clearance and `endCoM = 0.44–0.45 m` elevated landings.
+- **`FastSpinVault` (`Fast + Spin`) & `HighBoundingRun` (`Fast + High + Air`):** `5.32 m` / `903°–1054°` vaulting spins and `4.80 m` (`1.20 m/s`) airborne bounding runs (`29–36` air ticks).
 
 ### B. Immortal Live Playable Arena & Dynamic Object Skills ([play_immortal_arena.py](file:///home/b/Desktop/project/test_robot_world/play_immortal_arena.py))
 - Operates an **immortal robot (`0` resets/teleports, `xfrc_applied === 0` forever on `fp64` CPU)** using body-agnostic distal-extremity selection (`geoms farthest from root_body`).
@@ -196,9 +199,17 @@ separating `112` voluntary action splines ($\Sigma_{\text{signal}}$) from `112` 
 - Zero non-physical moves accepted under the `250 Hz` substep work-energy guard.
 - Automatically discovered **single-contact vertical head-tip pencil balance (`con = 1, top = 0.88 m`)**, **vertical tail-tip cobra stand (`con = 1, top = 0.89 m = 97.6% L`)**, S-curve cobra-hood balance, and `1585°–1640°` corkscrew/whip spins; closed-loop `medErr` dropped `6.3×` (`74.69 cm → 11.77 cm`).
 
-### B. Custom 4-Legged Scorpion + 3-Segment Tail ([custom_robots/scorpion_quad.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/scorpion_quad.xml), `G = 12`, `act_dim = 12`, `L = 1.161 m`, `7m 30s`)
-- Zero solver warnings, `1.23e-6 / 4.11e-6` GPU/CPU parity.
-- Automatically discovered **single-claw & symmetric two-front-claw vertical scorpion handstands reaching `top = 1.08–1.19 m` (`102.5% L`, `CoM = 0.65–0.68 m`)** with the 3-segment stinger tail cantilevered straight overhead ([visual_scorpion_round_02.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_scorpion_round_02.png)), threat-arch `Hang-and-Stand` (`0.81 m`), and hind-leg kangaroo rearing; closed-loop RL hit `mean_r = +5.38` and **`Surv3s = 9/11 (81.8%)`** in just 2 rounds!
+### B. Custom 4-Legged Scorpion + 3-Segment Tail ([custom_robots/scorpion_quad.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/scorpion_quad.xml), `G = 12`, `act_dim = 12`, `L = 1.161 m`, Rounds 1–5 to `NAIVE_FULL`)
+- Zero solver warnings across `96.3M` steps, `1.23e-6 / 4.11e-6` GPU/CPU parity, `36` verified `F_ext = 0` skills across 9 categories.
+- **Emergent Weapon & Acrobatic Discovery (Zero Body-Specific Code):**
+  - **`MartialStrike[tail_seg2]` & `MartialStrike[stinger_tip]`:** Balances vertically on **one front claw (`con = 1, endCoM = 0.58 m`)** while whipping its articulated stinger tail through 3D targets at **`2.52–3.29 m/s` (`0.9–1.2 cm` error)** ([visual_scorpion_round_05.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_scorpion_round_05.png))!
+  - **`StandingPirouette = 1742°–1838°` (`5.11` rev, `endCoM = 0.59 m, tailSpd = 0.11 m/s`)**, **`HighPirouette = 2088°` (`5.80` rev)**, **`BallisticCatch` (`2.4–3.3 cm` mid-air catches with `stinger_tip` & hind legs)**, and **`ExoticFreeze` (`con = 2, tailSpd = 0.10 m/s`)**.
+  - **Scorpion Immortal Zero-Reset Arena ([visual_scorpion_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_scorpion_immortal_arena.png)):** `1.0 cm` (`10 mm`) mid-air ballistic tail catch, `2.02 m/s` hind-leg `STRIKE_PAD` kick, `61.8 cm` zero-contact leap, and `0.68 m` front-claw vertical handstand (`0` resets, `F_ext = 0`).
+  - **Closed-Loop `SE(3)` RL at `NAIVE_FULL`:** Reached `r_goal = NAIVE_FULL` (`1,340` holds/update, `solve_ema = 47.6%–52.5%`), holding **`16/25` postures (`elev = 4/12`) for `3.0 s`** and standing up from flat resting pose (`z = 0.14 m → 0.34 m`) to reach overhead `0.81–1.07 m` targets (`minErr = 0.8–2.3 cm`)!
+- **3-Morphology Emergent Stand-By Empowerment Comparison (Zero Rules):**
+  - **Biped (`humanoid_neck`):** `2-foot upright ready (0.51 m)` $\to$ `3-point sprinter crouch (0.23 m)` $\to$ `4–5 contact low brace (0.14 m)`.
+  - **Quadruped-Scorpion (`scorpion_quad.xml`):** `3-leg reared threat-arch with raised claws & stinger (0.27–0.31 m, 7.01–7.32 bits)` $\to$ `4-contact coiled crouch (0.29 m)` $\to$ `6-contact flat spider brace (0.11 m, Stab = 100%)`.
+  - **Limbless Snake (`snake`):** `2-contact S-coiled cobra strike arch (0.14 m, 4.67 bits)` $\to$ `5-contact flat belly contact (0.04 m, Pain = 0.00)`.
 
 ---
 

@@ -1215,6 +1215,7 @@ def main() -> None:
     ap.add_argument("--pain-weight", type=float, default=0.0, help="Optional universal biological pain penalty weight during closed-loop RL")
     ap.add_argument("--fatigue-weight", type=float, default=0.0, help="Optional metabolic torque-squared fatigue penalty weight during closed-loop RL")
     ap.add_argument("--motor-noise", type=float, default=0.0, help="Optional motor actuation disturbance noise during closed-loop RL")
+    ap.add_argument("--combinatorial-waves-per-round", type=int, default=1, help="Combinatorial multi-axis & strike/catch/freeze waves per round")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
@@ -1435,7 +1436,14 @@ def main() -> None:
         existing_labels = {str(p.get("label", "")) for p in posture_bank}
         added = 0
         for sk in skills_to_scan:
-            if sk.get("skill_type") not in ("EXTREME_STAND_OR_INVERT", "POINT_TRANSITION"):
+            if sk.get("skill_type") not in (
+                "EXTREME_STAND_OR_INVERT",
+                "POINT_TRANSITION",
+                "STANDING_UPRIGHT_PIROUETTE",
+                "HIGH_PIROUETTE_SPIN",
+                "STRANGE_EXOTIC_FREEZE",
+                "BALLISTIC_CATCH",
+            ):
                 continue
             if "q_seq" not in sk or "pt_seq" not in sk or len(sk["q_seq"]) < 20:
                 continue
@@ -1738,7 +1746,7 @@ def main() -> None:
             seen_per_cat[cat] = seen_per_cat.get(cat, 0) + 1
             q_s = sk["q_seq"]
             pt_s = sk["pt_seq"]
-            tg_s = np.repeat(np.asarray(sk["target_xyz"], dtype=np.float32)[None, :], len(q_s), axis=0)
+            tg_s = sk["tgt_seq"] if "tgt_seq" in sk else np.repeat(np.asarray(sk["target_xyz"], dtype=np.float32)[None, :], len(q_s), axis=0)
             play_entries.append({
                 "qpos": q_s,
                 "pt": pt_s,
@@ -1759,6 +1767,14 @@ def main() -> None:
             "AIRBORNE_LEAP",
             "FAST_LOCOMOTION",
             "ACROBATIC_SPIN_OR_FLIP",
+            "STANDING_UPRIGHT_PIROUETTE",
+            "HIGH_PIROUETTE_SPIN",
+            "AERIAL_FLIP_OR_CARTWHEEL",
+            "FAST_SPIN_TUMBLE",
+            "HIGH_BOUNDING_STRIDE",
+            "MARTIAL_STRIKE",
+            "BALLISTIC_CATCH",
+            "STRANGE_EXOTIC_FREEZE",
             "POINT_TRANSITION",
         ]
         new_by_cat = {c: [s for s in sorted(round_new_skills, key=lambda x: -float(x.get("score", 0.0))) if s["skill_type"] == c] for c in cat_order}
@@ -1771,8 +1787,8 @@ def main() -> None:
             audit_rows.append({
                 "qpos": sk["q_seq"],
                 "title": f"[{cat}] {sk['label']}",
-                "target_xyz": sk["target_xyz"] if cat in ("HANG_AND_STAND", "POINT_TRANSITION") else None,
-                "g_local": sk["g_local"] if cat in ("HANG_AND_STAND", "POINT_TRANSITION", "EXTREME_STAND_OR_INVERT") else -1,
+                "target_xyz": sk["target_xyz"] if cat in ("HANG_AND_STAND", "POINT_TRANSITION", "MARTIAL_STRIKE", "BALLISTIC_CATCH") else None,
+                "g_local": sk["g_local"] if cat in ("HANG_AND_STAND", "POINT_TRANSITION", "EXTREME_STAND_OR_INVERT", "MARTIAL_STRIKE", "BALLISTIC_CATCH") else -1,
             })
 
         for pc in pol_clips[:3]:
@@ -1940,6 +1956,31 @@ def main() -> None:
             f"  [R{rnd} UNASSISTED F=0 DISCOVERY] +{len(new_dyn)}/16 extreme/transition skills in {time.perf_counter()-t_dyn:.1f}s: "
             f"{[d['label'] for d in new_dyn]}"
         )
+
+        # 2b) Combinatorial Multi-Axis & Dynamic Interaction Wave (`StandingPirouette`, `Flip`, `Strike`, `Catch`, `ExoticFreeze`)
+        if int(args.combinatorial_waves_per_round) > 0:
+            from discover_combinatorial_and_empowerment import (
+                build_archive_local_feats_and_probes,
+                run_combinatorial_extreme_wave,
+            )
+            for cw_i in range(int(args.combinatorial_waves_per_round)):
+                t_cw = time.perf_counter()
+                arch_f_gpu, c_probes = build_archive_local_feats_and_probes(
+                    posture_bank, cpu_env, gpu_env, phys_gids, gnames, ws_frame, q_home, L,
+                    w_i=rnd * 3 + cw_i, rng=rng, focus_frontier=False,
+                )
+                new_comb = run_combinatorial_extreme_wave(
+                    gpu_env, phys_gids, ws_frame, scale, arch_f_gpu, c_probes,
+                    S=512, H=26, K=7, total_ticks=100, seed=7000 + rnd * 131 + cw_i * 37,
+                )
+                for nc in new_comb:
+                    skill_archive.append(nc)
+                    round_new_skills.append(nc)
+                enrich_posture_bank_with_skill_waypoints(new_comb)
+                log(
+                    f"  [R{rnd} COMBINATORIAL & STRIKE/CATCH] +{len(new_comb)}/16 multi-axis/interaction tricks in {time.perf_counter()-t_cw:.1f}s: "
+                    f"{[d['label'] for d in new_comb]}"
+                )
 
         # 3) Online Closed-Loop GPU-PPO: Inverse-Density Posture Starts -> Adaptive-to-Full Multi-Geom 3D Targets!
         #    (Pure closed-loop PPO with zero open-loop BC freezing conflict!)

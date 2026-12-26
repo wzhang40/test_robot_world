@@ -70,6 +70,7 @@ COMB_FAST_HIGH_BOUND = 3
 COMB_MARTIAL_STRIKE = 4
 COMB_BALLISTIC_CATCH = 5
 COMB_STRANGE_FREEZE = 6
+COMB_STANDING_PIROUETTE = 7
 
 
 def quat_rotate_vec_gpu(q_wxyz: torch.Tensor, v_xyz: torch.Tensor) -> torch.Tensor:
@@ -197,8 +198,8 @@ def run_combinatorial_extreme_wave(
         v_rep = torch.as_tensor(v_m_np, device=dev).repeat_interleave(S, dim=0)
         a_rep = torch.as_tensor(a_m_np, device=dev).repeat_interleave(S, dim=0)
 
-        sigmas = (0.78, 0.42, 0.14) if t_tick == 0 else (0.54, 0.14)
         in_arrest_phase = (t_tick >= int(0.68 * total_ticks))
+        sigmas = (0.78, 0.42, 0.14) if t_tick == 0 else ((0.34, 0.08) if in_arrest_phase else (0.54, 0.14))
 
         for sig_b in sigmas:
             gpu_env.branch_from_snapshots(ids_all, q_rep, v_rep, a_rep)
@@ -275,6 +276,12 @@ def run_combinatorial_extreme_wave(
                 else:
                     r_piro = 4.2 * com_elev - 1.1 * v_body - 0.40 * w_norm - 0.020 * du_sq
 
+                # 7) STANDING_PIROUETTE: Tall upright stance (`com_elev >= 0.42 L`) + normal-axis spin/jump-turn + tall upright arrest!
+                if not in_arrest_phase:
+                    r_spiro = 4.4 * com_elev + 0.95 * torch.clamp(w_proj, -2.0, 11.0) - 5.5 * (com_elev < 0.41 * L).float() - 0.012 * du_sq
+                else:
+                    r_spiro = 5.0 * com_elev - 5.5 * (com_elev < 0.41 * L).float() - 1.15 * v_body - 0.45 * w_norm - 0.020 * du_sq
+
                 # 1) AERIAL_FLIP_CARTWHEEL: Airborne/elevated + tangent-axis flip/cartwheel + upright landing!
                 if not in_arrest_phase:
                     r_flip = 2.6 * com_elev + is_air * (3.2 + 13.0 * torch.clamp(min_clear, 0.0, 0.8)) + 0.95 * torch.clamp(w_proj, -3.0, 12.0) - 2.0 * (com_elev < 0.20 * L).float() - 0.012 * du_sq
@@ -289,48 +296,61 @@ def run_combinatorial_extreme_wave(
                 # 3) FAST_WHILE_HIGH_BOUND: Upright running bounds with airborne flight phases!
                 r_bound = 2.3 * v_fwd - 0.35 * v_lat + 2.6 * com_elev + 3.2 * is_air - 2.5 * (com_elev < 0.28 * L).float() - 0.010 * du_sq
 
-                # 4) MARTIAL_STRIKE: Explosive high-velocity distal impact through 3D pad + upright recovery!
+                # 4) MARTIAL_STRIKE: Explosive high-velocity distal impact through 3D pad (`t <= 1.28 s`) + upright stance recovery!
                 d_pad = torch.linalg.norm(part_p - pad_w, dim=-1)
-                v_strike = torch.clamp(torch.sum(part_v * dir_w, dim=-1), -1.0, 8.5)
-                prox_pad = torch.exp(-((d_pad / (1.8 * pos_tol)) ** 2))
-                if not in_arrest_phase:
-                    r_strike = -2.4 * d_pad + prox_pad * (3.5 + 4.8 * v_strike) + 2.4 * com_elev - 0.008 * du_sq
+                v_strike = torch.clamp(torch.sum(part_v * dir_w, dim=-1), -1.0, 9.0)
+                prox_pad = torch.exp(-((d_pad / (2.3 * pos_tol)) ** 2))
+                if t_abs <= 1.28:
+                    r_strike = -2.8 * d_pad + prox_pad * (4.0 + 5.4 * v_strike) + 2.6 * com_elev - 2.5 * (com_elev < 0.28 * L).float() - 0.008 * du_sq
                 else:
-                    r_strike = 3.6 * com_elev - 0.70 * v_body - 0.016 * du_sq
+                    r_strike = 4.2 * com_elev - 2.5 * (com_elev < 0.30 * L).float() - 0.85 * v_body - 0.018 * du_sq
 
-                # 5) BALLISTIC_CATCH: Intercept incoming projectile & hold upright!
-                tc = min(t_abs, 1.35)
+                # 5) BALLISTIC_CATCH: Intercept incoming projectile in mid-air at `t_intercept = 1.00 s` & hold caught ball upright!
+                t_int = 1.00
+                tc = min(t_abs, t_int)
                 p_ball = p0_ball_w + v0_ball_w * tc + 0.5 * grav_t * (tc ** 2)
                 h_ball = torch.sum((p_ball - orig_t) * n0_t, dim=-1, keepdim=True)
-                p_ball = p_ball + torch.clamp(0.05 - h_ball, min=0.0) * n0_t
-                v_ball = v0_ball_w + grav_t * tc if t_abs <= 1.35 else torch.zeros_like(v0_ball_w)
+                p_ball = p_ball + torch.clamp(0.08 - h_ball, min=0.0) * n0_t
+                v_ball = v0_ball_w + grav_t * tc if t_abs < t_int else torch.zeros_like(v0_ball_w)
                 d_ball = torch.linalg.norm(part_p - p_ball, dim=-1)
                 v_rel = torch.linalg.norm(part_v - v_ball, dim=-1)
-                near_b = (d_ball <= 1.4 * pos_tol).float()
-                r_catch = -3.8 * d_ball + 3.5 * torch.exp(-d_ball / (1.3 * pos_tol)) + 4.5 * near_b - 0.25 * v_rel * near_b + 2.2 * com_elev - 0.012 * du_sq
-
-                # 6) STRANGE_EXOTIC_FREEZE: Morphological novelty farthest from posture archive + narrow support (`1..2` contacts) + rock-still freeze!
-                root_p = torch.nan_to_num(gpu_env.xpos[:, root_bid, :], nan=0.0)
-                rel_g = ((cur_all_g - root_p.unsqueeze(1)) / max(L, 1e-4)).reshape(N_tot, 3 * G)
-                # Min L2 distance to archive centroids (subsampled up to 32 centroids for 0.1ms speed)
-                d_arch = torch.cdist(rel_g, archive_rel_feats_gpu).min(dim=-1).values
-                narrow_bonus = ((n_active_con >= 1.0) & (n_active_con <= 2.0)).float() * 1.4
-                if not in_arrest_phase:
-                    r_strange = 2.4 * d_arch + 2.2 * com_elev + narrow_bonus - 0.20 * v_body - 0.012 * du_sq
+                near_b = (d_ball <= 1.35 * pos_tol).float()
+                if t_abs <= t_int + 0.16:
+                    r_catch = -4.0 * d_ball + 4.0 * torch.exp(-d_ball / (1.3 * pos_tol)) + 5.0 * near_b - 0.22 * v_rel * near_b + 2.6 * com_elev - 0.010 * du_sq
                 else:
-                    r_strange = 2.6 * d_arch + 2.6 * com_elev + narrow_bonus - 1.8 * v_body + 2.5 * (v_body <= V_BODY_CALM_STRICT).float() - 0.020 * du_sq
+                    r_catch = -3.6 * d_ball + 4.5 * near_b - 0.65 * v_body + 3.4 * com_elev - 2.5 * (com_elev < 0.30 * L).float() - 0.016 * du_sq
+
+                # 6) STRANGE_EXOTIC_FREEZE: Root-local SE(3)-invariant morphological novelty + narrow support (`1..2` contacts) + rock-still freeze!
+                root_p = torch.nan_to_num(gpu_env.xpos[:, root_bid, :], nan=0.0)
+                diff_g = (cur_all_g - root_p.unsqueeze(1)) / max(L, 1e-4)
+                if has_fj:
+                    q_root_f = torch.nan_to_num(gpu_env.xquat[:, root_bid, :], nan=0.0)
+                    q_conj = torch.cat([q_root_f[:, 0:1], -q_root_f[:, 1:4]], dim=-1)
+                    q_conj_g = q_conj.unsqueeze(1).expand(N_tot, G, 4).reshape(N_tot * G, 4)
+                    rel_g = quat_rotate_vec_gpu(q_conj_g, diff_g.reshape(N_tot * G, 3)).reshape(N_tot, 3 * G)
+                else:
+                    rel_g = diff_g.reshape(N_tot, 3 * G)
+                d_arch = torch.cdist(rel_g, archive_rel_feats_gpu).min(dim=-1).values
+                narrow_bonus = ((n_active_con >= 1.0) & (n_active_con <= 2.0)).float() * 1.8
+                if not in_arrest_phase:
+                    r_strange = 3.2 * d_arch + 2.4 * com_elev + narrow_bonus - 0.20 * v_body - 0.012 * du_sq
+                else:
+                    r_strange = 3.4 * d_arch + 2.8 * com_elev + narrow_bonus - 2.2 * v_body + 3.2 * (v_body <= V_BODY_CALM_STRICT).float() - 0.020 * du_sq
 
                 sr = torch.where(
                     mode_w == COMB_PIROUETTE, r_piro,
                     torch.where(
-                        mode_w == COMB_FLIP_CARTWHEEL, r_flip,
+                        mode_w == COMB_STANDING_PIROUETTE, r_spiro,
                         torch.where(
-                            mode_w == COMB_FAST_SPIN, r_fspin,
+                            mode_w == COMB_FLIP_CARTWHEEL, r_flip,
                             torch.where(
-                                mode_w == COMB_FAST_HIGH_BOUND, r_bound,
+                                mode_w == COMB_FAST_SPIN, r_fspin,
                                 torch.where(
-                                    mode_w == COMB_MARTIAL_STRIKE, r_strike,
-                                    torch.where(mode_w == COMB_BALLISTIC_CATCH, r_catch, r_strange),
+                                    mode_w == COMB_FAST_HIGH_BOUND, r_bound,
+                                    torch.where(
+                                        mode_w == COMB_MARTIAL_STRIKE, r_strike,
+                                        torch.where(mode_w == COMB_BALLISTIC_CATCH, r_catch, r_strange),
+                                    ),
                                 ),
                             ),
                         ),
@@ -371,6 +391,13 @@ def run_combinatorial_extreme_wave(
     n0 = ws_frame["n0"]
     origin = ws_frame["origin"]
     arch_np = archive_rel_feats_gpu.detach().cpu().numpy()
+    # First-principles self-scaling novelty threshold from archive pairwise nearest-neighbor spacing (`SE(3)`-invariant):
+    if len(arch_np) >= 4:
+        dmat_a = np.linalg.norm(arch_np[:, None, :] - arch_np[None, :, :], axis=-1) + np.eye(len(arch_np)) * 1e6
+        med_nn = float(np.median(np.min(dmat_a, axis=1)))
+        nov_thresh = max(0.18, min(0.45, 0.65 * med_nn))
+    else:
+        nov_thresh = 0.22
 
     for m in range(B_cur):
         pr = probes[m]
@@ -402,6 +429,7 @@ def run_combinatorial_extreme_wave(
         score = 0.0
         lbl = ""
         tgt_vis = np.zeros(3, dtype=np.float32)
+        tgt_seq_custom: np.ndarray | None = None
 
         if md == COMB_PIROUETTE:
             mean_com_mid = float(np.mean(((np.mean(g_seq[:70], axis=1) - origin[None, :]) @ n0)))
@@ -410,6 +438,14 @@ def run_combinatorial_extreme_wave(
                 stype = "HIGH_PIROUETTE_SPIN"
                 score = round(abs_w_deg / 180.0 + ver["end_com_elev_m"] / L, 4)
                 lbl = f"HighPirouette spin={abs_w_deg:.0f}deg meanElev={mean_com_mid:.2f}m endCoM={ver['end_com_elev_m']:.2f}m tailSpd={ver['tail_body_rms_mps']:.2f}m/s"
+                tgt_vis = pt_seq[-1].copy()
+        elif md == COMB_STANDING_PIROUETTE:
+            mean_com_mid = float(np.mean(((np.mean(g_seq[:70], axis=1) - origin[None, :]) @ n0)))
+            if abs_w_deg >= 165.0 and mean_com_mid >= 0.41 * L and ver["end_com_elev_m"] >= 0.40 * L and ver["tail_body_rms_mps"] <= 0.36:
+                keep = True
+                stype = "STANDING_UPRIGHT_PIROUETTE"
+                score = round(abs_w_deg / 180.0 + 1.5 * ver["end_com_elev_m"] / L, 4)
+                lbl = f"StandingPirouette spin={abs_w_deg:.0f}deg meanElev={mean_com_mid:.2f}m endCoM={ver['end_com_elev_m']:.2f}m tailSpd={ver['tail_body_rms_mps']:.2f}m/s"
                 tgt_vis = pt_seq[-1].copy()
         elif md == COMB_FLIP_CARTWHEEL:
             if abs_w_deg >= 200.0 and ver["max_com_elev_m"] >= 0.38 * L and ver["tail_body_rms_mps"] <= 0.38:
@@ -435,55 +471,76 @@ def run_combinatorial_extreme_wave(
                 lbl = f"HighBoundingRun dist={ver['net_com_travel_m']:.2f}m ({spd:.2f}m/s) airTicks={ver['air_ticks']} endCoM={ver['end_com_elev_m']:.2f}m"
                 tgt_vis = pt_seq[-1].copy()
         elif md == COMB_MARTIAL_STRIKE:
-            pad = pr["pad_xyz"]
-            dists = np.linalg.norm(pt_seq[1:] - pad[None, :], axis=-1)
-            vels = (pt_seq[1:] - pt_seq[:-1]) / dt
-            spds = np.linalg.norm(vels, axis=-1)
-            near = dists <= 1.6 * pos_tol
+            pad = pr["pad_xyz"].astype(np.float64)
+            p_a = pt_seq[:-1].astype(np.float64)
+            p_b = pt_seq[1:].astype(np.float64)
+            seg = p_b - p_a
+            seg_len2 = np.maximum(np.sum(seg * seg, axis=-1), 1e-10)
+            alpha = np.clip(np.sum((pad[None, :] - p_a) * seg, axis=-1) / seg_len2, 0.0, 1.0)
+            closest = p_a + alpha[:, None] * seg
+            seg_dists = np.linalg.norm(closest - pad[None, :], axis=-1)
+            spds = np.sqrt(seg_len2) / dt
+            win = min(len(seg_dists), 42)
+            near = seg_dists[:win] <= 1.75 * pos_tol
             if bool(np.any(near)):
-                pk_spd = float(np.max(spds[near]))
-                min_d = float(np.min(dists))
-                if pk_spd >= 2.0 and ver["end_com_elev_m"] >= 0.26 * L:
+                pk_spd = float(np.max(spds[:win][near]))
+                min_d = float(np.min(seg_dists[:win]))
+                if pk_spd >= 2.1 and ver["end_com_elev_m"] >= 0.27 * L:
                     keep = True
                     stype = "MARTIAL_STRIKE"
-                    score = round(pk_spd * 0.6 + ver["end_com_elev_m"] / L, 4)
+                    score = round(pk_spd * 0.7 + ver["end_com_elev_m"] / L - min_d / pos_tol * 0.2, 4)
                     lbl = f"MartialStrike[{pr['g_name']}] impactSpd={pk_spd:.2f}m/s err={min_d*100:.1f}cm endCoM={ver['end_com_elev_m']:.2f}m"
-                    tgt_vis = pad.copy()
+                    tgt_vis = pad.astype(np.float32)
         elif md == COMB_BALLISTIC_CATCH:
-            p0_b, v0_b = pr["ball_p0"], pr["ball_v0"]
-            g_v = cpu_ver.model.opt.gravity
+            p0_b, v0_b = pr["ball_p0"].astype(np.float64), pr["ball_v0"].astype(np.float64)
+            g_v = cpu_ver.model.opt.gravity.astype(np.float64)
+            t_int = 1.00
+            ball_traj = np.zeros_like(pt_seq, dtype=np.float32)
             best_catch_d = 999.0
-            catch_pt = p0_b.copy()
-            for ti in range(1, min(len(pt_seq), 42)):
-                ts = ti * dt
-                tc = min(ts, 1.35)
+            catch_pt = (p0_b + v0_b * t_int + 0.5 * g_v * (t_int ** 2)).astype(np.float32)
+            for ti in range(len(pt_seq)):
+                tc = min(ti * dt, t_int)
                 pb = p0_b + v0_b * tc + 0.5 * g_v * (tc ** 2)
-                d_b = float(np.linalg.norm(pt_seq[ti] - pb))
-                if d_b < best_catch_d:
-                    best_catch_d = d_b
-                    catch_pt = pb.astype(np.float32)
-            if best_catch_d <= 1.3 * pos_tol and ver["end_com_elev_m"] >= 0.26 * L:
+                hb = float(np.dot(pb - origin, n0))
+                if hb < 0.08:
+                    pb = pb + (0.08 - hb) * n0
+                ball_traj[ti] = pb.astype(np.float32)
+                if 18 <= ti <= 32:  # Mid-air intercept window around `t = 1.00 s` (`0.72..1.28 s`)
+                    d_b = float(np.linalg.norm(pt_seq[ti] - pb))
+                    if d_b < best_catch_d:
+                        best_catch_d = d_b
+                        catch_pt = pb.astype(np.float32)
+            post_hold_d = float(np.mean(np.linalg.norm(pt_seq[-20:] - catch_pt[None, :], axis=-1)))
+            if best_catch_d <= 1.35 * pos_tol and post_hold_d <= 2.2 * pos_tol and ver["end_com_elev_m"] >= 0.28 * L:
                 keep = True
                 stype = "BALLISTIC_CATCH"
-                score = round((1.5 - best_catch_d / pos_tol) + ver["end_com_elev_m"] / L, 4)
-                lbl = f"BallisticCatch[{pr['g_name']}] interceptErr={best_catch_d*100:.1f}cm endCoM={ver['end_com_elev_m']:.2f}m"
+                score = round((1.8 - best_catch_d / pos_tol) + (1.5 - 0.4 * post_hold_d / pos_tol) + ver["end_com_elev_m"] / L, 4)
+                lbl = f"BallisticCatch[{pr['g_name']}] interceptErr={best_catch_d*100:.1f}cm holdErr={post_hold_d*100:.1f}cm endCoM={ver['end_com_elev_m']:.2f}m"
                 tgt_vis = catch_pt
+                tgt_seq_custom = ball_traj
         elif md == COMB_STRANGE_FREEZE:
-            d_tmp.qpos[:] = ver["q_seq"][-1].astype(np.float64)
-            mujoco.mj_forward(cpu_ver.model, d_tmp)
-            rp = d_tmp.xpos[root_bid]
-            rel_f = ((d_tmp.geom_xpos[phys_gids] - rp[None, :]) / max(L, 1e-4)).ravel()
+            sync_cpu_state(cpu_ver, ver["q_seq"][-1], ver["v_seq"][-1], ver["a_seq"][-1])
+            rp = cpu_ver.data.xpos[root_bid]
+            Rr_end = cpu_ver.data.xmat[root_bid].reshape(3, 3)
+            if has_fj:
+                rel_f = (((cpu_ver.data.geom_xpos[phys_gids] - rp[None, :]) @ Rr_end) / max(L, 1e-4)).ravel()
+            else:
+                rel_f = ((cpu_ver.data.geom_xpos[phys_gids] - rp[None, :]) / max(L, 1e-4)).ravel()
             nov_d = float(np.min(np.linalg.norm(arch_np - rel_f[None, :], axis=-1)))
-            if nov_d >= 0.65 and ver["tail_body_rms_mps"] <= 0.22 and ver["end_com_elev_m"] >= 0.22 * L:
+            end_wcon = sum(
+                1 for ci in range(cpu_ver.data.ncon)
+                if (int(cpu_ver.model.geom_bodyid[cpu_ver.data.contact[ci].geom1]) == 0) ^ (int(cpu_ver.model.geom_bodyid[cpu_ver.data.contact[ci].geom2]) == 0)
+            )
+            if nov_d >= nov_thresh and 1 <= end_wcon <= 3 and ver["tail_body_rms_mps"] <= 0.20 and ver["end_com_elev_m"] >= 0.22 * L:
                 keep = True
                 stype = "STRANGE_EXOTIC_FREEZE"
-                score = round(nov_d + ver["end_com_elev_m"] / L, 4)
-                lbl = f"ExoticFreeze novelty={nov_d:.2f} endCoM={ver['end_com_elev_m']:.2f}m tailSpd={ver['tail_body_rms_mps']:.2f}m/s"
+                score = round(nov_d * 2.0 + ver["end_com_elev_m"] / L + (0.4 if end_wcon <= 2 else 0.0), 4)
+                lbl = f"ExoticFreeze con={end_wcon} novelty={nov_d:.2f}(>={nov_thresh:.2f}) endCoM={ver['end_com_elev_m']:.2f}m tailSpd={ver['tail_body_rms_mps']:.2f}m/s"
                 tgt_vis = pt_seq[-1].copy()
 
         if keep:
             body_end_elev = float(np.dot(np.mean(g_seq[-1], axis=0) - origin, n0))
-            discoveries.append({
+            rec_item: dict[str, Any] = {
                 "skill_type": stype,
                 "g_local": gl,
                 "g_name": str(pr["g_name"]),
@@ -513,7 +570,10 @@ def run_combinatorial_extreme_wave(
                     "worst_pen_cm": ver["worst_pen_cm"],
                 },
                 "label": lbl,
-            })
+            }
+            if tgt_seq_custom is not None:
+                rec_item["tgt_seq"] = tgt_seq_custom
+            discoveries.append(rec_item)
 
     cpu_ver.close()
     return discoveries
@@ -739,10 +799,169 @@ def render_standby_hierarchy_sheet(
         sheet.save(out_png)
 
 
+def build_archive_local_feats_and_probes(
+    posture_bank: list[dict[str, Any]],
+    cpu_env: BlindRobotEnv,
+    gpu_env: UniversalMjWarpEnv,
+    phys_gids: list[int],
+    gnames: list[str],
+    ws_frame: dict[str, Any],
+    q_home: np.ndarray,
+    L: float,
+    w_i: int,
+    rng: np.random.Generator,
+    focus_frontier: bool = False,
+) -> tuple[torch.Tensor, list[dict[str, Any]]]:
+    """Build root-local SE(3)-invariant archive features & 16 balanced combinatorial probes for any arbitrary robot."""
+    device = gpu_env.device
+    G = len(phys_gids)
+    root_bid = gpu_env._root_body_id
+    has_fj = gpu_env._has_freejoint
+    stat_indices = [i for i, p in enumerate(posture_bank) if not p.get("is_waypoint", False)]
+    if not stat_indices:
+        stat_indices = list(range(len(posture_bank)))
+    elev_indices = [i for i in stat_indices if float(posture_bank[i].get("body_elev_m", 0.0)) >= 0.28 * L]
+    tall_indices = [i for i in stat_indices if float(posture_bank[i].get("body_elev_m", 0.0)) >= 0.42 * L]
+    if not tall_indices:
+        tall_indices = sorted(stat_indices, key=lambda idx: -float(posture_bank[idx].get("body_elev_m", 0.0)))[: max(2, len(stat_indices) // 4)]
+    p_weights = compute_posture_diversity_weights([posture_bank[i] for i in stat_indices], cpu_env.model, phys_gids, root_bid, L)
+
+    d_tmp = mujoco.MjData(cpu_env.model)
+    arch_feats = []
+    for si in stat_indices[:64]:
+        d_tmp.qpos[:] = np.asarray(posture_bank[si]["q"], dtype=np.float64)
+        mujoco.mj_forward(cpu_env.model, d_tmp)
+        rp = d_tmp.xpos[root_bid]
+        Rr = d_tmp.xmat[root_bid].reshape(3, 3)
+        if has_fj:
+            arch_feats.append((((d_tmp.geom_xpos[phys_gids] - rp[None, :]) @ Rr) / max(L, 1e-4)).ravel())
+        else:
+            arch_feats.append(((d_tmp.geom_xpos[phys_gids] - rp[None, :]) / max(L, 1e-4)).ravel())
+    arch_feats_gpu = torch.as_tensor(np.stack(arch_feats, axis=0), dtype=torch.float32, device=device)
+
+    d_tmp.qpos[:] = q_home.astype(np.float64)
+    mujoco.mj_forward(cpu_env.model, d_tmp)
+    distal_geoms = np.argsort(-np.linalg.norm(d_tmp.geom_xpos[phys_gids] - d_tmp.xpos[root_bid][None, :], axis=-1))[: max(4, G // 3)]
+
+    n0, t1, t2 = ws_frame["n0"], ws_frame["t1"], ws_frame["t2"]
+    probes: list[dict[str, Any]] = []
+
+    def _pick_elev_or_any() -> dict[str, Any]:
+        if elev_indices:
+            return posture_bank[int(rng.choice(elev_indices))]
+        return posture_bank[stat_indices[int(rng.choice(len(stat_indices), p=p_weights))]]
+
+    def _pick_tall() -> dict[str, Any]:
+        return posture_bank[int(rng.choice(tall_indices))]
+
+    t_axes = [t1, -t1, t2, -t2]
+    n_spiro = 4 if focus_frontier else 2
+    n_piro = 0 if focus_frontier else 2
+    n_flip = 0 if focus_frontier else 2
+    n_fspin = 0 if focus_frontier else 2
+    n_bound = 0 if focus_frontier else 2
+    n_strike = 4 if focus_frontier else 2
+    n_catch = 4 if focus_frontier else 2
+    n_strange = 4 if focus_frontier else 2
+
+    for k in range(n_spiro):
+        ps = _pick_tall()
+        sgn = 1.0 if (k + w_i) % 2 == 0 else -1.0
+        probes.append({
+            "mode": COMB_STANDING_PIROUETTE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
+            "dir_vec": t1.astype(np.float32), "world_spin_axis": (sgn * n0).astype(np.float32),
+        })
+    for k in range(n_piro):
+        ps = _pick_elev_or_any()
+        sgn = 1.0 if (k + w_i) % 2 == 0 else -1.0
+        probes.append({
+            "mode": COMB_PIROUETTE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
+            "dir_vec": t1.astype(np.float32), "world_spin_axis": (sgn * n0).astype(np.float32),
+        })
+    for k in range(n_flip):
+        ps = _pick_elev_or_any()
+        wax = t_axes[(w_i * 3 + k) % 4].astype(np.float32)
+        probes.append({
+            "mode": COMB_FLIP_CARTWHEEL, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
+            "dir_vec": t1.astype(np.float32), "world_spin_axis": wax,
+        })
+    for k in range(n_fspin):
+        ps = _pick_elev_or_any()
+        dv = t_axes[(w_i * 2 + k) % 4].astype(np.float32)
+        wax = t_axes[(w_i * 2 + k + 1) % 4].astype(np.float32)
+        probes.append({
+            "mode": COMB_FAST_SPIN, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": 0, "g_name": gnames[0], "dir_vec": dv, "world_spin_axis": wax,
+        })
+    for k in range(n_bound):
+        ps = _pick_elev_or_any()
+        dv = t_axes[(w_i + k) % 4].astype(np.float32)
+        probes.append({
+            "mode": COMB_FAST_HIGH_BOUND, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": 0, "g_name": gnames[0], "dir_vec": dv, "world_spin_axis": n0.astype(np.float32),
+        })
+    for k in range(n_strike):
+        ps = _pick_tall() if (k % 2 == 0) else _pick_elev_or_any()
+        sync_cpu_state(cpu_env, ps["q"], ps["v"], ps["a"])
+        g_pos_all = cpu_env.data.geom_xpos[phys_gids]
+        com_p = np.mean(g_pos_all, axis=0)
+        g_anch = com_p - np.dot(com_p - ws_frame["origin"], n0) * n0
+        gl_d = int(distal_geoms[(w_i * 3 + k) % len(distal_geoms)])
+        p_limb0 = g_pos_all[gl_d]
+        ang = float(rng.uniform(0, 2 * math.pi))
+        d_lat = math.cos(ang) * t1 + math.sin(ang) * t2
+        pad = (g_anch + rng.uniform(0.28 * L, 0.44 * L) * d_lat + rng.uniform(0.42 * L, 0.86 * L) * n0).astype(np.float32)
+        s_vec = pad.astype(np.float64) - p_limb0
+        s_dir = (s_vec / max(float(np.linalg.norm(s_vec)), 1e-4)).astype(np.float32)
+        probes.append({
+            "mode": COMB_MARTIAL_STRIKE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": gl_d, "g_name": gnames[gl_d], "dir_vec": s_dir,
+            "world_spin_axis": n0.astype(np.float32), "pad_xyz": pad,
+        })
+    for k in range(n_catch):
+        ps = _pick_tall()
+        sync_cpu_state(cpu_env, ps["q"], ps["v"], ps["a"])
+        g_pos_all = cpu_env.data.geom_xpos[phys_gids]
+        com_p = np.mean(g_pos_all, axis=0)
+        g_anch = com_p - np.dot(com_p - ws_frame["origin"], n0) * n0
+        free_distal = [
+            int(gd) for gd in distal_geoms
+            if float(np.dot(g_pos_all[int(gd)] - ws_frame["origin"], n0)) >= 0.22 * L
+        ]
+        if not free_distal:
+            free_distal = [int(gd) for gd in distal_geoms]
+        gl_d = int(free_distal[(w_i * 2 + k) % len(free_distal)])
+        ang = float(rng.uniform(0, 2 * math.pi))
+        d_lat = math.cos(ang) * t1 + math.sin(ang) * t2
+        p_catch = g_anch + rng.uniform(0.20 * L, 0.34 * L) * d_lat + rng.uniform(0.56 * L, 0.82 * L) * n0
+        p_launch = g_anch + rng.uniform(1.00 * L, 1.30 * L) * d_lat + rng.uniform(1.10 * L, 1.35 * L) * n0
+        t_c = 1.00
+        v_launch = (p_catch - p_launch - 0.5 * cpu_env.model.opt.gravity * (t_c ** 2)) / t_c
+        probes.append({
+            "mode": COMB_BALLISTIC_CATCH, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": gl_d, "g_name": gnames[gl_d], "dir_vec": t1.astype(np.float32),
+            "world_spin_axis": n0.astype(np.float32),
+            "ball_p0": p_launch.astype(np.float32), "ball_v0": v_launch.astype(np.float32),
+        })
+    for k in range(n_strange):
+        ps = _pick_elev_or_any() if (k % 2 == 0) else posture_bank[stat_indices[int(rng.choice(len(stat_indices), p=p_weights))]]
+        probes.append({
+            "mode": COMB_STRANGE_FREEZE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
+            "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
+            "dir_vec": t1.astype(np.float32), "world_spin_axis": n0.astype(np.float32),
+        })
+    return arch_feats_gpu, probes
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--save-dir", type=str, default="checkpoints_natural_discovery")
     ap.add_argument("--waves", type=int, default=2, help="Number of 16-slot x 512-spline combinatorial extreme waves")
+    ap.add_argument("--skip-empowerment", action="store_true", help="Skip Part 1 policy-conditioned empowerment (use analyze_intrinsic_standby_empowerment.py)")
+    ap.add_argument("--focus-frontier", action="store_true", help="Dedicate all 16 slots/wave to StandingPirouette, MartialStrike, BallisticCatch & ExoticFreeze")
     args = ap.parse_args()
 
     save_dir = Path(args.save_dir)
@@ -777,162 +996,51 @@ def main() -> None:
     # ==================================================================
     # Part 1: Natural Stand-By / Empowerment Hierarchy Across Regimes
     # ==================================================================
-    log(f"=== PART 1: EVALUATING NATURAL STANDBY / EMPOWERMENT HIERARCHY ({len(posture_bank)} states) ===")
-    emp_res = evaluate_standby_empowerment_hierarchy(posture_bank, policy, gpu_env, cpu_env, phys_gids, ws_frame, L, pos_tol, dt)
-    emp_png = save_dir / "visual_standby_empowerment_hierarchy.png"
-    render_standby_hierarchy_sheet(emp_png, cpu_env, phys_gids, emp_res)
+    if not args.skip_empowerment:
+        log(f"=== PART 1: EVALUATING NATURAL STANDBY / EMPOWERMENT HIERARCHY ({len(posture_bank)} states) ===")
+        emp_res = evaluate_standby_empowerment_hierarchy(posture_bank, policy, gpu_env, cpu_env, phys_gids, ws_frame, L, pos_tol, dt)
+        emp_png = save_dir / "visual_standby_empowerment_hierarchy.png"
+        render_standby_hierarchy_sheet(emp_png, cpu_env, phys_gids, emp_res)
 
-    emp_report = {
-        "robot": robot,
-        "L_span_m": round(L, 4),
-        "regimes": {k: v[:10] for k, v in emp_res["regimes"].items()},
-    }
-    (save_dir / "EMPOWERMENT_STANDBY_REPORT.json").write_text(json.dumps(emp_report, indent=2), encoding="utf-8")
+        emp_report = {
+            "robot": robot,
+            "L_span_m": round(L, 4),
+            "regimes": {k: v[:10] for k, v in emp_res["regimes"].items()},
+        }
+        (save_dir / "EMPOWERMENT_STANDBY_REPORT.json").write_text(json.dumps(emp_report, indent=2), encoding="utf-8")
 
-    # Export playable Stand-By Hierarchy bundle
-    stat_p = emp_res["stat_postures"]
-    sb_entries = []
-    for reg_name, ranked in emp_res["regimes"].items():
-        for rk in range(min(3, len(ranked))):
-            it = ranked[rk]
-            p = stat_p[int(it["posture_idx"])]
-            q_s = p["q_seq"] if "q_seq" in p else np.repeat(np.asarray(p["q"], dtype=np.float32)[None, :], 60, axis=0)
-            pt_s = p["pt_seq"] if "pt_seq" in p else np.repeat(np.asarray(p["target_xyz"], dtype=np.float32)[None, :], len(q_s), axis=0)
-            tg_s = np.repeat(np.asarray(p["target_xyz"], dtype=np.float32)[None, :], len(q_s), axis=0)
-            sb_entries.append({
-                "qpos": q_s,
-                "pt": pt_s,
-                "tgt": tg_s,
-                "category": reg_name.lower(),
-                "title": f"[{reg_name} STANDBY #{rk+1}] bodyElev={it['body_elev_m']:.2f}m con={it['world_contacts']} | Reach={it['reach_rate']*100:.1f}% Pain={it['total_pain']:.2f}",
-                "subtitle": f"Empowerment={it['empowerment_bits']:.2f} bits | Fatigue={it['total_fatigue']:.2f} | {it['label']}",
-                "steps": 3000 - len(sb_entries),
-            })
-    save_playable_bundle_atomic(save_dir / "standby_empowerment_playable.npz", robot, sb_entries)
-    log(f"[SAVED STANDBY HIERARCHY] -> {emp_png} & {save_dir / 'standby_empowerment_playable.npz'}")
+        stat_p = emp_res["stat_postures"]
+        sb_entries = []
+        for reg_name, ranked in emp_res["regimes"].items():
+            for rk in range(min(3, len(ranked))):
+                it = ranked[rk]
+                p = stat_p[int(it["posture_idx"])]
+                q_s = p["q_seq"] if "q_seq" in p else np.repeat(np.asarray(p["q"], dtype=np.float32)[None, :], 60, axis=0)
+                pt_s = p["pt_seq"] if "pt_seq" in p else np.repeat(np.asarray(p["target_xyz"], dtype=np.float32)[None, :], len(q_s), axis=0)
+                tg_s = np.repeat(np.asarray(p["target_xyz"], dtype=np.float32)[None, :], len(q_s), axis=0)
+                sb_entries.append({
+                    "qpos": q_s,
+                    "pt": pt_s,
+                    "tgt": tg_s,
+                    "category": reg_name.lower(),
+                    "title": f"[{reg_name} STANDBY #{rk+1}] bodyElev={it['body_elev_m']:.2f}m con={it['world_contacts']} | Reach={it['reach_rate']*100:.1f}% Pain={it['total_pain']:.2f}",
+                    "subtitle": f"Empowerment={it['empowerment_bits']:.2f} bits | Fatigue={it['total_fatigue']:.2f} | {it['label']}",
+                    "steps": 3000 - len(sb_entries),
+                })
+        save_playable_bundle_atomic(save_dir / "standby_empowerment_playable.npz", robot, sb_entries)
+        log(f"[SAVED STANDBY HIERARCHY] -> {emp_png} & {save_dir / 'standby_empowerment_playable.npz'}")
 
     # ==================================================================
     # Part 2: Combinatorial Multi-Axis Extreme Tricks & Dynamic Strike/Catch
     # ==================================================================
-    log(f"=== PART 2: DISCOVERING COMBINATORIAL EXTREMES & STRIKE/CATCH ({args.waves} waves x 16 probes x 512 splines) ===")
-    stat_indices = [i for i, p in enumerate(posture_bank) if not p.get("is_waypoint", False)]
-    elev_indices = [i for i in stat_indices if float(posture_bank[i].get("body_elev_m", 0.0)) >= 0.28 * L]
-    p_weights = compute_posture_diversity_weights([posture_bank[i] for i in stat_indices], cpu_env.model, phys_gids, gpu_env._root_body_id, L)
-
-    # Precompute archive normalized root-relative geom features for `STRANGE_EXOTIC_FREEZE` novelty!
-    d_tmp = mujoco.MjData(cpu_env.model)
-    root_bid = gpu_env._root_body_id
-    arch_feats = []
-    for si in stat_indices[:48]:
-        d_tmp.qpos[:] = np.asarray(posture_bank[si]["q"], dtype=np.float64)
-        mujoco.mj_forward(cpu_env.model, d_tmp)
-        rp = d_tmp.xpos[root_bid]
-        arch_feats.append(((d_tmp.geom_xpos[phys_gids] - rp[None, :]) / max(L, 1e-4)).ravel())
-    arch_feats_gpu = torch.as_tensor(np.stack(arch_feats, axis=0), dtype=torch.float32, device=device)
-
-    # Distal geoms (farthest from root in standby pose) for martial strikes & ballistic catches!
-    d_tmp.qpos[:] = q_home.astype(np.float64)
-    mujoco.mj_forward(cpu_env.model, d_tmp)
-    distal_geoms = np.argsort(-np.linalg.norm(d_tmp.geom_xpos[phys_gids] - d_tmp.xpos[root_bid][None, :], axis=-1))[: max(4, G // 3)]
-
+    log(f"=== PART 2: DISCOVERING COMBINATORIAL EXTREMES & STRIKE/CATCH ({args.waves} waves x 16 probes x 512 splines, focus_frontier={args.focus_frontier}) ===")
     rng = np.random.default_rng(888)
-    n0, t1, t2 = ws_frame["n0"], ws_frame["t1"], ws_frame["t2"]
     new_comb_skills: list[dict[str, Any]] = []
 
     for w_i in range(int(args.waves)):
-        probes: list[dict[str, Any]] = []
-
-        def _pick_elev_or_any() -> dict[str, Any]:
-            if elev_indices:
-                return posture_bank[int(rng.choice(elev_indices))]
-            return posture_bank[stat_indices[int(rng.choice(len(stat_indices), p=p_weights))]]
-
-        # 3x HIGH_PIROUETTE (Standing / Inverted Normal-Axis Spin + Upright Arrest)
-        for k in range(3):
-            ps = _pick_elev_or_any()
-            sgn = 1.0 if (k + w_i) % 2 == 0 else -1.0
-            probes.append({
-                "mode": COMB_PIROUETTE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
-                "dir_vec": t1.astype(np.float32), "world_spin_axis": (sgn * n0).astype(np.float32),
-            })
-
-        # 3x AERIAL_FLIP_CARTWHEEL (Air/High + Tangent-Axis Flip/Cartwheel + Upright Landing)
-        t_axes = [t1, -t1, t2, -t2]
-        for k in range(3):
-            ps = _pick_elev_or_any()
-            wax = t_axes[(w_i * 3 + k) % 4].astype(np.float32)
-            probes.append({
-                "mode": COMB_FLIP_CARTWHEEL, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
-                "dir_vec": t1.astype(np.float32), "world_spin_axis": wax,
-            })
-
-        # 2x FAST_WHILE_SPIN (Parkour Rolling/Spinning Sprint)
-        for k in range(2):
-            ps = _pick_elev_or_any()
-            dv = t_axes[(w_i * 2 + k) % 4].astype(np.float32)
-            wax = t_axes[(w_i * 2 + k + 1) % 4].astype(np.float32)
-            probes.append({
-                "mode": COMB_FAST_SPIN, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": 0, "g_name": gnames[0], "dir_vec": dv, "world_spin_axis": wax,
-            })
-
-        # 2x FAST_WHILE_HIGH_BOUND (Bounding / Hurdling Run)
-        for k in range(2):
-            ps = _pick_elev_or_any()
-            dv = t_axes[(w_i + k) % 4].astype(np.float32)
-            probes.append({
-                "mode": COMB_FAST_HIGH_BOUND, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": 0, "g_name": gnames[0], "dir_vec": dv, "world_spin_axis": n0.astype(np.float32),
-            })
-
-        # 2x MARTIAL_STRIKE (High-Velocity Distal Kick/Punch + Upright Recovery)
-        for k in range(2):
-            ps = _pick_elev_or_any()
-            gl_d = int(distal_geoms[(w_i * 2 + k) % len(distal_geoms)])
-            sync_cpu_state(cpu_env, ps["q"], ps["v"], ps["a"])
-            com_p = np.mean(cpu_env.data.geom_xpos[phys_gids], axis=0)
-            g_anch = com_p - np.dot(com_p - ws_frame["origin"], n0) * n0
-            ang = float(rng.uniform(0, 2 * math.pi))
-            s_dir = math.cos(ang) * t1 + math.sin(ang) * t2 + 0.25 * n0
-            s_dir = (s_dir / np.linalg.norm(s_dir)).astype(np.float32)
-            pad = (g_anch + 0.38 * L * s_dir + rng.uniform(0.55 * L, 0.88 * L) * n0).astype(np.float32)
-            probes.append({
-                "mode": COMB_MARTIAL_STRIKE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": gl_d, "g_name": gnames[gl_d], "dir_vec": s_dir,
-                "world_spin_axis": n0.astype(np.float32), "pad_xyz": pad,
-            })
-
-        # 2x BALLISTIC_CATCH (Mid-Air Ballistic Intercept + Upright Balance)
-        for k in range(2):
-            ps = _pick_elev_or_any()
-            gl_d = int(distal_geoms[(w_i * 2 + k + 1) % len(distal_geoms)])
-            sync_cpu_state(cpu_env, ps["q"], ps["v"], ps["a"])
-            com_p = np.mean(cpu_env.data.geom_xpos[phys_gids], axis=0)
-            g_anch = com_p - np.dot(com_p - ws_frame["origin"], n0) * n0
-            ang = float(rng.uniform(0, 2 * math.pi))
-            d_lat = math.cos(ang) * t1 + math.sin(ang) * t2
-            p_catch = g_anch + 0.28 * L * d_lat + 0.66 * L * n0
-            p_launch = g_anch + 1.10 * L * d_lat + 1.22 * L * n0
-            t_c = 1.25
-            v_launch = (p_catch - p_launch - 0.5 * cpu_env.model.opt.gravity * (t_c ** 2)) / t_c
-            probes.append({
-                "mode": COMB_BALLISTIC_CATCH, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": gl_d, "g_name": gnames[gl_d], "dir_vec": t1.astype(np.float32),
-                "world_spin_axis": n0.astype(np.float32),
-                "ball_p0": p_launch.astype(np.float32), "ball_v0": v_launch.astype(np.float32),
-            })
-
-        # 2x STRANGE_EXOTIC_FREEZE (Morphological Novelty + Narrow 1-2 Contact Freeze)
-        for k in range(2):
-            ps = posture_bank[stat_indices[int(rng.choice(len(stat_indices), p=p_weights))]]
-            probes.append({
-                "mode": COMB_STRANGE_FREEZE, "q": ps["q"].copy(), "v": ps["v"].copy(), "a": ps["a"].copy(),
-                "g_local": int(ps["g_local"]), "g_name": gnames[int(ps["g_local"])],
-                "dir_vec": t1.astype(np.float32), "world_spin_axis": n0.astype(np.float32),
-            })
-
+        arch_feats_gpu, probes = build_archive_local_feats_and_probes(
+            posture_bank, cpu_env, gpu_env, phys_gids, gnames, ws_frame, q_home, L, w_i, rng, focus_frontier=bool(args.focus_frontier),
+        )
         t_w = time.perf_counter()
         found = run_combinatorial_extreme_wave(
             gpu_env, phys_gids, ws_frame, scale, arch_feats_gpu, probes,
@@ -946,17 +1054,36 @@ def main() -> None:
     ck["skill_archive"] = skill_archive
     atomic_torch_save(ck, resume_pt)
 
-    if new_comb_skills:
-        comb_ranked = sorted(new_comb_skills, key=lambda s: -float(s["score"]))
+    # Combine ALL combinatorial skills across archive (previous + newly discovered) for complete showcase!
+    comb_cats = [
+        "STANDING_UPRIGHT_PIROUETTE",
+        "HIGH_PIROUETTE_SPIN",
+        "AERIAL_FLIP_OR_CARTWHEEL",
+        "FAST_SPIN_TUMBLE",
+        "HIGH_BOUNDING_STRIDE",
+        "MARTIAL_STRIKE",
+        "BALLISTIC_CATCH",
+        "STRANGE_EXOTIC_FREEZE",
+    ]
+    all_comb_skills = [s for s in skill_archive if s.get("skill_type") in comb_cats]
+
+    if all_comb_skills:
+        comb_ranked = sorted(all_comb_skills, key=lambda s: -float(s["score"]))
         play_comb = []
+        seen_comb_cat: dict[str, int] = {}
         for sk in comb_ranked:
+            cat = sk["skill_type"]
+            if seen_comb_cat.get(cat, 0) >= 5:
+                continue
+            seen_comb_cat[cat] = seen_comb_cat.get(cat, 0) + 1
             qs = sk["q_seq"]
+            tg_arr = sk["tgt_seq"] if "tgt_seq" in sk else np.repeat(np.asarray(sk["target_xyz"], dtype=np.float32)[None, :], len(qs), axis=0)
             play_comb.append({
                 "qpos": qs,
                 "pt": sk["pt_seq"],
-                "tgt": np.repeat(np.asarray(sk["target_xyz"], dtype=np.float32)[None, :], len(qs), axis=0),
-                "category": sk["skill_type"].lower(),
-                "title": f"[{sk['skill_type']}] {sk['label']}",
+                "tgt": tg_arr,
+                "category": cat.lower(),
+                "title": f"[{cat}] {sk['label']}",
                 "subtitle": "250Hz Thermodynamic Work-Energy Verified (fp64 CPU, xfrc_applied===0)",
                 "steps": 4000 - len(play_comb),
             })
@@ -968,14 +1095,15 @@ def main() -> None:
         all_entries = []
         for sk in all_ranked:
             cat = sk["skill_type"]
-            if seen_c.get(cat, 0) >= 6:
+            if seen_c.get(cat, 0) >= 5:
                 continue
             seen_c[cat] = seen_c.get(cat, 0) + 1
             qs = sk["q_seq"]
+            tg_arr = sk["tgt_seq"] if "tgt_seq" in sk else np.repeat(np.asarray(sk["target_xyz"], dtype=np.float32)[None, :], len(qs), axis=0)
             all_entries.append({
                 "qpos": qs,
                 "pt": sk["pt_seq"],
-                "tgt": np.repeat(np.asarray(sk["target_xyz"], dtype=np.float32)[None, :], len(qs), axis=0),
+                "tgt": tg_arr,
                 "category": cat.lower(),
                 "title": f"[{cat}] {sk['label']}",
                 "subtitle": f"fp64 CPU verified xfrc_applied===0 ({len(qs)*dt:.2f}s)",
@@ -983,16 +1111,7 @@ def main() -> None:
             })
         save_playable_bundle_atomic(save_dir / "discovered_skills_playable.npz", robot, all_entries)
 
-        # Render 1 row per new combinatorial skill category!
-        comb_cats = [
-            "HIGH_PIROUETTE_SPIN",
-            "AERIAL_FLIP_OR_CARTWHEEL",
-            "FAST_SPIN_TUMBLE",
-            "HIGH_BOUNDING_STRIDE",
-            "MARTIAL_STRIKE",
-            "BALLISTIC_CATCH",
-            "STRANGE_EXOTIC_FREEZE",
-        ]
+        # Render 1 row per combinatorial skill category!
         c_rows = []
         for cat in comb_cats:
             cands = [s for s in comb_ranked if s["skill_type"] == cat]
@@ -1013,7 +1132,7 @@ def main() -> None:
                 sheet.paste(r, (0, y))
                 y += r.height
             sheet.save(save_dir / "visual_combinatorial_tricks.png")
-            log(f"[SAVED COMBINATORIAL TRICKS] -> {save_dir / 'visual_combinatorial_tricks.png'} & {save_dir / 'combinatorial_tricks_playable.npz'}")
+            log(f"[SAVED COMBINATORIAL TRICKS] -> {save_dir / 'visual_combinatorial_tricks.png'} & {save_dir / 'combinatorial_tricks_playable.npz'} (categories={list(seen_comb_cat.keys())})")
 
     cpu_env.close()
 
