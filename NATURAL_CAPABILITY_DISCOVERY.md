@@ -137,7 +137,8 @@ Runs 100% unassisted GPU Dial-MPC (`fast_plan_step_unassisted`, `xfrc_applied ==
 | **7** | `159.3M` | `108` | `70 (19)` | `NAIVE_FULL` | `1,058` | `53/70 (5/19)` | `10.37 cm` | **`UprightStride = 6.52 m (1.54 m/s)`**; supine → hands-free headstand (`con = 1, top = 1.02 m`) |
 | **8 (Pain+Fatigue+Noise)** | `186.8M` | `142` | `80 (27)` | `NAIVE_FULL` | `1,156–1,355` | `60/80 (10/27)` | **`1.96 cm`** | **`5.3×` sharper closed-loop accuracy, `2×` elevated `3.0 s` balance, `-15.2%` pain, NN climbs into `0.96 m` headstand** |
 | **9 (Unified 14-Cat + P/F/N)** | `214.3M` | `174` | `91 (34)` | `NAIVE_FULL` | `1,005–1,102` | `68/91 (15/34)` | `3.02 cm` (`EvalHold 8/18`) | `1908°` (`5.30` rev) headspin, `941°–978°` upright standing pirouettes, `2.65 m/s` (`4 mm`) kick, `7 mm` standing ballistic trap |
-| **10 (Unified 14-Cat + P/F/N)** | **`241.8M`** | **`202+`** | **`101 (40)`** | **`NAIVE_FULL`** | **`1,072–1,250`** | **`73/101 (18/40)`** | **`3.82 cm` (`44.7%` EMA)** | **`4.93 m/s` (`17.7 km/h`) flying kick landing upright on 2 feet (`endCoM 0.65 m`), `72.4 cm` jump (`apexCoM 0.95 m`), `1031°–1212°` tall standing pirouettes** |
+| **10 (Unified 14-Cat + P/F/N)** | `241.8M` | `202` | `101 (40)` | `NAIVE_FULL` | `1,072–1,250` | `73/101 (18/40)` | `3.82 cm` (`44.7%` EMA) | `4.93 m/s` (`17.7 km/h`) flying kick landing upright on 2 feet (`endCoM 0.65 m`), `72.4 cm` jump (`apexCoM 0.95 m`), `1031°–1212°` tall standing pirouettes |
+| **11 (Unified 14-Cat + P/F/N)** | **`269.4M`** | **`236`** | **`114 (49)`** | **`NAIVE_FULL`** | **`997–1,340`** | **`80/114 (21/49)`** | **`2.78 cm` (`EvalHold 8/18`)** | **`77.8 cm` front-flip handspring landing upright on 2 feet (`endCoM 0.63 m`), `1258°` upright standing pirouette, `1.35 m` (`112.8% L`) overhead stand** |
 
 ---
 

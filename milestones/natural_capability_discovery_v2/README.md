@@ -6,17 +6,17 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 ## Play Out of the Box
 
 ```bash
-# 1) Immortal Zero-Reset Live 3D Arena — Humanoid R10 or Custom Scorpion (AUTO-DIRECTOR [0] + keyboard [1..9, M, N])
-.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r10_policy.pt
+# 1) Immortal Zero-Reset Live 3D Arena — Humanoid R11 or Custom Scorpion (AUTO-DIRECTOR [0] + keyboard [1..9, M, N])
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r11_policy.pt
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/scorpion_quad_policy.pt
 
-# 2) Recorded Continuous Zero-Reset Immortal Arena Showcases (4 mm humanoid hand catch + headspring; 10 mm scorpion tail catch!)
+# 2) Recorded Continuous Zero-Reset Immortal Arena Showcases (11 mm foot catch + 0.65 m 2-foot Stand-By; 10 mm scorpion tail catch!)
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/immortal_arena_showcase.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_immortal_arena_showcase.npz
 
-# 3) Unified 14-Category Pain+Fatigue+Noise Hardened Humanoid R10 Policy & 200+ Skills (4.93 m/s flying kick -> 2-foot stand, 72.4 cm jump, 1908 deg headspin, 1212 deg standing pirouette)
-.venv/bin/python watch_hang_rl.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r10_policy.pt
-.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r10_discovered_skills.npz
+# 3) Unified 14-Category Pain+Fatigue+Noise Hardened Humanoid R11 Policy & 236 Skills (77.8 cm front-flip handspring -> 2-foot stand, 4.93 m/s flying kick, 1908 deg headspin, 1258 deg standing pirouette)
+.venv/bin/python watch_hang_rl.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r11_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r11_discovered_skills.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/combinatorial_tricks_playable.npz
 
 # 4) Natural Stand-By / Empowerment Posture Hierarchies (Humanoid, Custom Quadruped-Scorpion & Limbless Snake)
