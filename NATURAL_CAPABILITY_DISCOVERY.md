@@ -136,7 +136,8 @@ Runs 100% unassisted GPU Dial-MPC (`fast_plan_step_unassisted`, `xfrc_applied ==
 | **6** | `125.8M` | `95` | `66 (18)` | `1.00 L` | `766–943` | `49/66 (4/18)` | `17.59 cm` | `UprightStride = 5.57 m (1.31 m/s)`; **closed-loop NN holds 2-foot stand & headstands for `3.0 s`** |
 | **7** | `159.3M` | `108` | `70 (19)` | `NAIVE_FULL` | `1,058` | `53/70 (5/19)` | `10.37 cm` | **`UprightStride = 6.52 m (1.54 m/s)`**; supine → hands-free headstand (`con = 1, top = 1.02 m`) |
 | **8 (Pain+Fatigue+Noise)** | `186.8M` | `142` | `80 (27)` | `NAIVE_FULL` | `1,156–1,355` | `60/80 (10/27)` | **`1.96 cm`** | **`5.3×` sharper closed-loop accuracy, `2×` elevated `3.0 s` balance, `-15.2%` pain, NN climbs into `0.96 m` headstand** |
-| **9 (Unified 14-Cat + P/F/N)** | **`214.3M`** | **`174`** | **`91 (34)`** | **`NAIVE_FULL`** | **`1,005–1,102`** | **`68/91 (15/34)`** | **`3.02 cm` (`EvalHold 8/18`)** | **`1908°` (`5.30` rev) headspin, `941°–978°` upright standing pirouettes, `2.65 m/s` (`4 mm`) kick, `7 mm` standing ballistic trap** |
+| **9 (Unified 14-Cat + P/F/N)** | `214.3M` | `174` | `91 (34)` | `NAIVE_FULL` | `1,005–1,102` | `68/91 (15/34)` | `3.02 cm` (`EvalHold 8/18`) | `1908°` (`5.30` rev) headspin, `941°–978°` upright standing pirouettes, `2.65 m/s` (`4 mm`) kick, `7 mm` standing ballistic trap |
+| **10 (Unified 14-Cat + P/F/N)** | **`241.8M`** | **`202+`** | **`101 (40)`** | **`NAIVE_FULL`** | **`1,072–1,250`** | **`73/101 (18/40)`** | **`3.82 cm` (`44.7%` EMA)** | **`4.93 m/s` (`17.7 km/h`) flying kick landing upright on 2 feet (`endCoM 0.65 m`), `72.4 cm` jump (`apexCoM 0.95 m`), `1031°–1212°` tall standing pirouettes** |
 
 ---
 
@@ -226,6 +227,9 @@ separating `112` voluntary action splines ($\Sigma_{\text{signal}}$) from `112` 
 - **`15°` Inclined Mountain Slope ([custom_robots/humanoid_slope15.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/humanoid_slope15.xml), $\hat{n}_0 = (\sin 15^\circ, 0, \cos 15^\circ) \ne +z$):**
   - `infer_coord_free_workspace_frame` inferred the exact tilted normal `(0.2588, 0, 0.9659)` (`8.44e-8` `qpos` parity) and solved downhill holds at **negative global `z = -0.12 m`** (`+0.43 m` above the slope plane).
   - Discovered **`1075°` upright standing slope pirouettes (`endCoM = 0.56 m`)**, **`7.52 m` (`1.88 m/s`) downhill bounding runs**, wide **two-foot downhill-skier `BallisticCatch` (`1.8 cm` error, `endCoM = 0.52 m`)**, uphill Stand-By stance (`bodyElev = 0.52 m, 6.72 bits`), and **uphill climbing recovery + `1.3 cm` hand ballistic catch** in the zero-reset Mountain-Slope Immortal Arena ([visual_slope15_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_slope15_immortal_arena.png)).
+- **Deep-Space `0-g` Weightlessness ([custom_robots/humanoid_zero_g.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/humanoid_zero_g.xml), `g = 0.00 m/s^2`, zero collision surfaces):**
+  - Exact Newtonian linear-momentum conservation (`0` `FAST_LOCOMOTION` skills accepted since $\mathbf{F}_{\text{ext}} \equiv \mathbf{0} \implies \mathbf{v}_{\text{CoM}} \equiv \mathbf{0}$, CoM pinned at `z = 1.76 m`).
+  - Automatically discovered **Falling-Cat / Astronaut Non-Holonomic Zero-Angular-Momentum $SO(3)$ Self-Rotation** (`402°` around `axis = 2` and `284°` around `axis = 0` via cyclic limb tucking/sweeping with $\mathbf{L}_{\text{total}} \equiv \mathbf{0}$, arresting cleanly into `0.07 m/s` `ExoticFreeze` poses), plus **`3.1 cm` straight-line `0-g` projectile catching** and counter-recoil striking in the zero-reset `0-g` Immortal Arena ([visual_zerog_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_zerog_immortal_arena.png)).
 
 ---
 

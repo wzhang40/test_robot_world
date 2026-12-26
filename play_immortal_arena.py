@@ -615,7 +615,8 @@ def main() -> None:
     def build_skill_task(sk_id: int) -> dict[str, Any]:
         com_now = np.sum(cpu_env.data.xpos[r_bids] * masses[:, None], axis=0)
         n0, t1, t2 = ws_frame["n0"], ws_frame["t1"], ws_frame["t2"]
-        ground_anchor = com_now - np.dot(com_now - ws_frame["origin"], n0) * n0
+        has_surf = bool(ws_frame["has_surface"])
+        ground_anchor = (com_now - np.dot(com_now - ws_frame["origin"], n0) * n0) if has_surf else com_now.copy()
         g_cur = cpu_env.data.geom_xpos[phys_gids].astype(np.float32)
         root_p = cpu_env.data.xpos[gpu_env._root_body_id].astype(np.float32)
 
@@ -668,8 +669,8 @@ def main() -> None:
             t_catch = 1.25
             ang = float(rng.uniform(0, 2 * math.pi))
             dir_lat = math.cos(ang) * t1 + math.sin(ang) * t2
-            p_catch = ground_anchor + 0.26 * L * dir_lat + 0.68 * L * n0
-            p_launch = ground_anchor + 1.05 * L * dir_lat + 1.20 * L * n0
+            p_catch = ground_anchor + 0.26 * L * dir_lat + (0.68 * L if has_surf else 0.08 * L) * n0
+            p_launch = ground_anchor + 1.05 * L * dir_lat + (1.20 * L if has_surf else 0.45 * L) * n0
             g_vec = cpu_env.model.opt.gravity.astype(np.float64)
             v_launch = (p_catch - p_launch - 0.5 * g_vec * (t_catch ** 2)) / t_catch
 
@@ -692,7 +693,7 @@ def main() -> None:
             s_dir = (math.cos(ang) * t1 + math.sin(ang) * t2 + 0.30 * n0)
             s_dir = (s_dir / np.linalg.norm(s_dir)).astype(np.float32)
             # Place pad ~0.35 L along strike direction from current workspace at chest/kick height!
-            p_pad = (ground_anchor + 0.32 * L * s_dir + 0.60 * L * n0).astype(np.float32)
+            p_pad = (ground_anchor + 0.32 * L * s_dir + (0.60 * L if has_surf else 0.0) * n0).astype(np.float32)
             if float(np.linalg.norm(p_pad - p_part)) < 0.18 * L:
                 p_pad = (p_pad + 0.22 * L * s_dir).astype(np.float32)
             return {

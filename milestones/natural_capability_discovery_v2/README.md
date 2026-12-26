@@ -6,17 +6,17 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 ## Play Out of the Box
 
 ```bash
-# 1) Immortal Zero-Reset Live 3D Arena — Humanoid or Custom Scorpion (AUTO-DIRECTOR [0] + keyboard [1..9, M, N])
-.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r9_policy.pt
+# 1) Immortal Zero-Reset Live 3D Arena — Humanoid R10 or Custom Scorpion (AUTO-DIRECTOR [0] + keyboard [1..9, M, N])
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r10_policy.pt
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/scorpion_quad_policy.pt
 
 # 2) Recorded Continuous Zero-Reset Immortal Arena Showcases (4 mm humanoid hand catch + headspring; 10 mm scorpion tail catch!)
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/immortal_arena_showcase.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_immortal_arena_showcase.npz
 
-# 3) Unified 14-Category Pain+Fatigue+Noise Hardened Humanoid Policy & 174 Skills (1908 deg headspin, 978 deg standing pirouette, 2.65 m/s kick, 7 mm catch)
-.venv/bin/python watch_hang_rl.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r9_policy.pt
-.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r9_discovered_skills.npz
+# 3) Unified 14-Category Pain+Fatigue+Noise Hardened Humanoid R10 Policy & 200+ Skills (4.93 m/s flying kick -> 2-foot stand, 72.4 cm jump, 1908 deg headspin, 1212 deg standing pirouette)
+.venv/bin/python watch_hang_rl.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r10_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r10_discovered_skills.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/combinatorial_tricks_playable.npz
 
 # 4) Natural Stand-By / Empowerment Posture Hierarchies (Humanoid, Custom Quadruped-Scorpion & Limbless Snake)
@@ -40,4 +40,8 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/lunar_discovered_skills.npz
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_slope15_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/slope15_discovered_skills.npz
+
+# 9) Deep-Space 0-g Weightlessness (Falling-Cat 402 deg zero-angular-momentum self-rotation & 3.1 cm 0-g projectile catch!)
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_zerog_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/zerog_discovered_skills.npz
 ```

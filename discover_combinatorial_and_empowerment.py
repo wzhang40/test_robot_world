@@ -390,6 +390,8 @@ def run_combinatorial_extreme_wave(
     discoveries: list[dict[str, Any]] = []
     n0 = ws_frame["n0"]
     origin = ws_frame["origin"]
+    has_surf_w = bool(ws_frame["has_surface"])
+    min_elev_k = (lambda frac: frac * L) if has_surf_w else (lambda _frac: -1e6)
     arch_np = archive_rel_feats_gpu.detach().cpu().numpy()
     # First-principles self-scaling novelty threshold from archive pairwise nearest-neighbor spacing (`SE(3)`-invariant):
     if len(arch_np) >= 4:
@@ -485,7 +487,7 @@ def run_combinatorial_extreme_wave(
             if bool(np.any(near)):
                 pk_spd = float(np.max(spds[:win][near]))
                 min_d = float(np.min(seg_dists[:win]))
-                if pk_spd >= 2.1 and ver["end_com_elev_m"] >= 0.27 * L:
+                if pk_spd >= 2.1 and ver["end_com_elev_m"] >= min_elev_k(0.27):
                     keep = True
                     stype = "MARTIAL_STRIKE"
                     score = round(pk_spd * 0.7 + ver["end_com_elev_m"] / L - min_d / pos_tol * 0.2, 4)
@@ -511,7 +513,7 @@ def run_combinatorial_extreme_wave(
                         best_catch_d = d_b
                         catch_pt = pb.astype(np.float32)
             post_hold_d = float(np.mean(np.linalg.norm(pt_seq[-20:] - catch_pt[None, :], axis=-1)))
-            if best_catch_d <= 1.35 * pos_tol and post_hold_d <= 2.2 * pos_tol and ver["end_com_elev_m"] >= 0.28 * L:
+            if best_catch_d <= 1.35 * pos_tol and post_hold_d <= 2.2 * pos_tol and ver["end_com_elev_m"] >= min_elev_k(0.28):
                 keep = True
                 stype = "BALLISTIC_CATCH"
                 score = round((1.8 - best_catch_d / pos_tol) + (1.5 - 0.4 * post_hold_d / pos_tol) + ver["end_com_elev_m"] / L, 4)
@@ -531,7 +533,8 @@ def run_combinatorial_extreme_wave(
                 1 for ci in range(cpu_ver.data.ncon)
                 if (int(cpu_ver.model.geom_bodyid[cpu_ver.data.contact[ci].geom1]) == 0) ^ (int(cpu_ver.model.geom_bodyid[cpu_ver.data.contact[ci].geom2]) == 0)
             )
-            if nov_d >= nov_thresh and 1 <= end_wcon <= 3 and ver["tail_body_rms_mps"] <= 0.20 and ver["end_com_elev_m"] >= 0.22 * L:
+            wcon_ok = (1 <= end_wcon <= 3) if has_surf_w else (end_wcon == 0)
+            if nov_d >= nov_thresh and wcon_ok and ver["tail_body_rms_mps"] <= 0.20 and ver["end_com_elev_m"] >= min_elev_k(0.22):
                 keep = True
                 stype = "STRANGE_EXOTIC_FREEZE"
                 score = round(nov_d * 2.0 + ver["end_com_elev_m"] / L + (0.4 if end_wcon <= 2 else 0.0), 4)
@@ -844,6 +847,7 @@ def build_archive_local_feats_and_probes(
     distal_geoms = np.argsort(-np.linalg.norm(d_tmp.geom_xpos[phys_gids] - d_tmp.xpos[root_bid][None, :], axis=-1))[: max(4, G // 3)]
 
     n0, t1, t2 = ws_frame["n0"], ws_frame["t1"], ws_frame["t2"]
+    has_surf_b = bool(ws_frame["has_surface"])
     probes: list[dict[str, Any]] = []
 
     def _pick_elev_or_any() -> dict[str, Any]:
@@ -908,12 +912,13 @@ def build_archive_local_feats_and_probes(
         sync_cpu_state(cpu_env, ps["q"], ps["v"], ps["a"])
         g_pos_all = cpu_env.data.geom_xpos[phys_gids]
         com_p = np.mean(g_pos_all, axis=0)
-        g_anch = com_p - np.dot(com_p - ws_frame["origin"], n0) * n0
+        g_anch = (com_p - np.dot(com_p - ws_frame["origin"], n0) * n0) if has_surf_b else com_p.copy()
         gl_d = int(distal_geoms[(w_i * 3 + k) % len(distal_geoms)])
         p_limb0 = g_pos_all[gl_d]
         ang = float(rng.uniform(0, 2 * math.pi))
         d_lat = math.cos(ang) * t1 + math.sin(ang) * t2
-        pad = (g_anch + rng.uniform(0.28 * L, 0.44 * L) * d_lat + rng.uniform(0.42 * L, 0.86 * L) * n0).astype(np.float32)
+        h_off = rng.uniform(0.42 * L, 0.86 * L) if has_surf_b else rng.uniform(-0.28 * L, 0.28 * L)
+        pad = (g_anch + rng.uniform(0.26 * L, 0.40 * L) * d_lat + h_off * n0).astype(np.float32)
         s_vec = pad.astype(np.float64) - p_limb0
         s_dir = (s_vec / max(float(np.linalg.norm(s_vec)), 1e-4)).astype(np.float32)
         probes.append({
@@ -926,18 +931,20 @@ def build_archive_local_feats_and_probes(
         sync_cpu_state(cpu_env, ps["q"], ps["v"], ps["a"])
         g_pos_all = cpu_env.data.geom_xpos[phys_gids]
         com_p = np.mean(g_pos_all, axis=0)
-        g_anch = com_p - np.dot(com_p - ws_frame["origin"], n0) * n0
+        g_anch = (com_p - np.dot(com_p - ws_frame["origin"], n0) * n0) if has_surf_b else com_p.copy()
         free_distal = [
             int(gd) for gd in distal_geoms
-            if float(np.dot(g_pos_all[int(gd)] - ws_frame["origin"], n0)) >= 0.22 * L
+            if (not has_surf_b) or float(np.dot(g_pos_all[int(gd)] - ws_frame["origin"], n0)) >= 0.22 * L
         ]
         if not free_distal:
             free_distal = [int(gd) for gd in distal_geoms]
         gl_d = int(free_distal[(w_i * 2 + k) % len(free_distal)])
         ang = float(rng.uniform(0, 2 * math.pi))
         d_lat = math.cos(ang) * t1 + math.sin(ang) * t2
-        p_catch = g_anch + rng.uniform(0.20 * L, 0.34 * L) * d_lat + rng.uniform(0.56 * L, 0.82 * L) * n0
-        p_launch = g_anch + rng.uniform(1.00 * L, 1.30 * L) * d_lat + rng.uniform(1.10 * L, 1.35 * L) * n0
+        h_c = rng.uniform(0.56 * L, 0.82 * L) if has_surf_b else rng.uniform(-0.22 * L, 0.22 * L)
+        h_l = rng.uniform(1.10 * L, 1.35 * L) if has_surf_b else rng.uniform(-0.55 * L, 0.55 * L)
+        p_catch = g_anch + rng.uniform(0.20 * L, 0.34 * L) * d_lat + h_c * n0
+        p_launch = g_anch + rng.uniform(0.95 * L, 1.25 * L) * d_lat + h_l * n0
         t_c = 1.00
         v_launch = (p_catch - p_launch - 0.5 * cpu_env.model.opt.gravity * (t_c ** 2)) / t_c
         probes.append({
