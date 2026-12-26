@@ -1,0 +1,76 @@
+<mujoco model="triped_alien">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.004" iterations="80" ls_iterations="40" gravity="0 0 -9.81"/>
+
+  <default>
+    <joint armature="0.025" damping="1.8"/>
+    <geom friction="1.05 0.01 0.002" density="900" condim="3"/>
+    <motor ctrllimited="true" ctrlrange="-1 1"/>
+  </default>
+
+  <visual>
+    <headlight ambient="0.35 0.35 0.38" diffuse="0.7 0.7 0.7" specular="0.2 0.2 0.2"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.20 0.24 0.29" rgb2="0.27 0.31 0.37" width="256" height="256"/>
+    <material name="grid_mat" texture="grid" texrepeat="12 12" reflectance="0.08"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 5.0" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="35 35 0.1" material="grid_mat"/>
+
+    <!-- C3 Radially Symmetric Alien Triped (0 deg, 120 deg, 240 deg) -->
+    <body name="core_hub" pos="0 0 0.28">
+      <freejoint name="root_free"/>
+      <geom name="core_dome" type="sphere" size="0.105" rgba="0.46 0.34 0.88 1"/>
+      <geom name="core_spire" type="capsule" fromto="0 0 0.08 0 0 0.24" size="0.032" rgba="0.96 0.78 0.22 1"/>
+
+      <!-- Leg A (0 deg: radial = +x) -->
+      <body name="legA_coxa" pos="0.10 0.0 0.0">
+        <joint name="legA_yaw" type="hinge" axis="0 0 1" range="-0.95 0.95"/>
+        <joint name="legA_lift" type="hinge" axis="0 -1 0" range="-1.25 1.15"/>
+        <geom name="legA_thigh" type="capsule" fromto="0 0 0 0.22 0.0 -0.04" size="0.036" rgba="0.26 0.76 0.84 1"/>
+        <body name="legA_tibia" pos="0.22 0.0 -0.04">
+          <joint name="legA_knee" type="hinge" axis="0 -1 0" range="-1.45 1.25"/>
+          <geom name="legA_foot" type="capsule" fromto="0 0 0 0.14 0.0 -0.20" size="0.030" rgba="0.96 0.44 0.28 1"/>
+        </body>
+      </body>
+
+      <!-- Leg B (120 deg: radial = (-0.5, +0.866025)) -->
+      <body name="legB_coxa" pos="-0.05 0.0866 0.0">
+        <joint name="legB_yaw" type="hinge" axis="0 0 1" range="-0.95 0.95"/>
+        <joint name="legB_lift" type="hinge" axis="0.866025 0.5 0" range="-1.25 1.15"/>
+        <geom name="legB_thigh" type="capsule" fromto="0 0 0 -0.11 0.1905 -0.04" size="0.036" rgba="0.26 0.76 0.84 1"/>
+        <body name="legB_tibia" pos="-0.11 0.1905 -0.04">
+          <joint name="legB_knee" type="hinge" axis="0.866025 0.5 0" range="-1.45 1.25"/>
+          <geom name="legB_foot" type="capsule" fromto="0 0 0 -0.07 0.1212 -0.20" size="0.030" rgba="0.34 0.92 0.52 1"/>
+        </body>
+      </body>
+
+      <!-- Leg C (240 deg: radial = (-0.5, -0.866025)) -->
+      <body name="legC_coxa" pos="-0.05 -0.0866 0.0">
+        <joint name="legC_yaw" type="hinge" axis="0 0 1" range="-0.95 0.95"/>
+        <joint name="legC_lift" type="hinge" axis="-0.866025 0.5 0" range="-1.25 1.15"/>
+        <geom name="legC_thigh" type="capsule" fromto="0 0 0 -0.11 -0.1905 -0.04" size="0.036" rgba="0.26 0.76 0.84 1"/>
+        <body name="legC_tibia" pos="-0.11 -0.1905 -0.04">
+          <joint name="legC_knee" type="hinge" axis="-0.866025 0.5 0" range="-1.45 1.25"/>
+          <geom name="legC_foot" type="capsule" fromto="0 0 0 -0.07 -0.1212 -0.20" size="0.030" rgba="0.98 0.64 0.18 1"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="m_legA_yaw" joint="legA_yaw" gear="50"/>
+    <motor name="m_legA_lift" joint="legA_lift" gear="68"/>
+    <motor name="m_legA_knee" joint="legA_knee" gear="62"/>
+    <motor name="m_legB_yaw" joint="legB_yaw" gear="50"/>
+    <motor name="m_legB_lift" joint="legB_lift" gear="68"/>
+    <motor name="m_legB_knee" joint="legB_knee" gear="62"/>
+    <motor name="m_legC_yaw" joint="legC_yaw" gear="50"/>
+    <motor name="m_legC_lift" joint="legC_lift" gear="68"/>
+    <motor name="m_legC_knee" joint="legC_knee" gear="62"/>
+  </actuator>
+</mujoco>

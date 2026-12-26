@@ -24,7 +24,13 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_standby_empowerment_playable.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/snake_standby_empowerment_playable.npz
 
-# 5) Custom User .xml Robot at NAIVE_FULL (custom_robots/scorpion_quad.xml: 3.29 m/s stinger tail strike, 2088 deg pirouette, 1.19 m claw handstand!)
+# 5) Custom User .xml Robot #1 at NAIVE_FULL (custom_robots/scorpion_quad.xml: 3.29 m/s stinger tail strike, 2088 deg pirouette, 1.19 m claw handstand!)
 .venv/bin/python watch_hang_rl.py --checkpoint milestones/natural_capability_discovery_v2/scorpion_quad_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_discovered_skills.npz
+
+# 6) Custom User .xml Robot #2 at NAIVE_FULL (custom_robots/triped_alien.xml: C3 radial alien triped — 1-leg 112% L stand, 11 mm mid-air catch, 74 cm pogo jump!)
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/triped_alien_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/triped_immortal_arena_showcase.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/triped_discovered_skills.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/triped_standby_empowerment_playable.npz
 ```

@@ -206,9 +206,16 @@ separating `112` voluntary action splines ($\Sigma_{\text{signal}}$) from `112` 
   - **`StandingPirouette = 1742°–1838°` (`5.11` rev, `endCoM = 0.59 m, tailSpd = 0.11 m/s`)**, **`HighPirouette = 2088°` (`5.80` rev)**, **`BallisticCatch` (`2.4–3.3 cm` mid-air catches with `stinger_tip` & hind legs)**, and **`ExoticFreeze` (`con = 2, tailSpd = 0.10 m/s`)**.
   - **Scorpion Immortal Zero-Reset Arena ([visual_scorpion_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_scorpion_immortal_arena.png)):** `1.0 cm` (`10 mm`) mid-air ballistic tail catch, `2.02 m/s` hind-leg `STRIKE_PAD` kick, `61.8 cm` zero-contact leap, and `0.68 m` front-claw vertical handstand (`0` resets, `F_ext = 0`).
   - **Closed-Loop `SE(3)` RL at `NAIVE_FULL`:** Reached `r_goal = NAIVE_FULL` (`1,340` holds/update, `solve_ema = 47.6%–52.5%`), holding **`16/25` postures (`elev = 4/12`) for `3.0 s`** and standing up from flat resting pose (`z = 0.14 m → 0.34 m`) to reach overhead `0.81–1.07 m` targets (`minErr = 0.8–2.3 cm`)!
-- **3-Morphology Emergent Stand-By Empowerment Comparison (Zero Rules):**
-  - **Biped (`humanoid_neck`):** `2-foot upright ready (0.51 m)` $\to$ `3-point sprinter crouch (0.23 m)` $\to$ `4–5 contact low brace (0.14 m)`.
-  - **Quadruped-Scorpion (`scorpion_quad.xml`):** `3-leg reared threat-arch with raised claws & stinger (0.27–0.31 m, 7.01–7.32 bits)` $\to$ `4-contact coiled crouch (0.29 m)` $\to$ `6-contact flat spider brace (0.11 m, Stab = 100%)`.
+
+### C. Non-Biological $C_3$ Radially Symmetric Alien Triped ([custom_robots/triped_alien.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/triped_alien.xml), `G = 8`, `act_dim = 9`, `L = 0.796 m`, Rounds 1–4 to `NAIVE_FULL`)
+- Three 3-DOF radial legs at `0°, 120°, 240°` + central dome + gold top sensor spire (no front, back, left, or right); `6.02e-7 / 1.61e-6` GPU/CPU parity, zero solver warnings.
+- Discovered **1-leg vertical V-antenna balance reaching `top = 0.89 m` (`111.8% L`, `CoM = 0.53 m`)**, **2-leg periscope `ExoticFreeze` (`con = 2, tailSpd = 0.07 m/s`)**, **`2.14 m/s` (`6 mm` error) free-leg `MartialStrike` snapping back to a 2-leg stand**, **`1.8 cm` mid-air `BallisticCatch`**, **`2071°` (`0.00 m/s` arrest) spin**, and reached **`r_goal = NAIVE_FULL` (`1,758` holds/update, `56.7%` solve EMA)** in 4 rounds (`70.8M` steps)!
+- **Zero-Reset Immortal Arena ([visual_triped_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_triped_immortal_arena.png)):** `1.0 cm` tripod Stand-By $\to$ `14.5 cm` `core_spire` 3D orbit chase $\to$ `1.1 cm` mid-air `legB_foot` catch $\to$ `3.06 m/s` strike $\to$ `74.2 cm` pogo-leap landing balanced on 1 leg (`z = 0.55 m`)!
+
+### D. 4-Morphology Emergent Stand-By Empowerment Comparison (Zero Morphology Priors)
+  - **Biped (`humanoid_neck`):** `2-foot upright ready (0.51 m, 6.88 bits)` $\to$ `3-point sprinter crouch (0.23 m)` $\to$ `4–5 contact low brace (0.14 m)`.
+  - **Quadruped-Scorpion (`scorpion_quad.xml`):** `3-leg reared threat-arch with raised claws & stinger (0.27–0.31 m, 7.32 bits)` $\to$ `4-contact coiled crouch (0.29 m)` $\to$ `6-contact flat spider brace (0.11 m, Stab = 100%)`.
+  - **$C_3$ Radial Triped (`triped_alien.xml`):** `Tall equilateral 3-leg tripod (0.31 m, 64.1% 3DDome, 9.88 bits, Fatigue = 0.01)` across both Calm (`100%` stab) and Moderate Gusts (`97%` stab) $\to$ `4-contact lowered-dome spider brace (0.14 m, Stab = 100%)` in Violent Storms.
   - **Limbless Snake (`snake`):** `2-contact S-coiled cobra strike arch (0.14 m, 4.67 bits)` $\to$ `5-contact flat belly contact (0.04 m, Pain = 0.00)`.
 
 ---
