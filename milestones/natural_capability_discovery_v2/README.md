@@ -35,5 +35,9 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 # 7) Limbless Snake (Unified 14-Category Round 5: 3.85 m/s viper strike, 1847 deg cobra pirouette, 2.4 cm catch & Zero-Reset Immortal Arena!)
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/snake_r5_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/snake_immortal_arena_showcase.npz
-.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/snake_r5_discovered_skills.npz
+# 8) World Generality — Lunar 1/6g Moon Gravity (2.36s 1.48m Lunar flight, 7.99m Apollo bounding!) & 15-deg Mountain Slope (1075 deg slope pirouette, 1.3cm uphill hand catch!)
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_lunar_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/lunar_discovered_skills.npz
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_slope15_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/slope15_discovered_skills.npz
 ```

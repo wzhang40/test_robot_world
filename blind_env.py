@@ -393,9 +393,11 @@ class BlindRobotEnv(gym.Env):
             [max(0.0, float(self.data.sensor(s).data[0])) for s in self._sensor_groups["touch"]],
             dtype=np.float64,
         )
-        # Total robot weight in Newtons (morphology-agnostic scale for destructive impact thresholds!)
+        # Total robot weight in Newtons (true local gravitational weight M*||g||, or actuator force scale in 0-g!)
         total_mass = float(np.sum(self.model.body_mass[1:]))
-        self._body_weight_n = max(10.0, total_mass * 9.81)
+        g_mag_opt = float(np.linalg.norm(self.model.opt.gravity))
+        act_f_ref = 0.25 * float(np.sum(self._max_forces)) if len(self._max_forces) > 0 else 25.0
+        self._body_weight_n = max(10.0, total_mass * g_mag_opt if g_mag_opt > 0.05 else act_f_ref)
 
         # Universal Newtonian structural load capacity `F_cap = 2.0 * tau_joint / r_lever` per touch sensor (0 body-name hacks!)
         touch_f_cap: list[float] = []

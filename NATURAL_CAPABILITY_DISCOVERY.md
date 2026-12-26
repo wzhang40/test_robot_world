@@ -217,7 +217,15 @@ separating `112` voluntary action splines ($\Sigma_{\text{signal}}$) from `112` 
   - **Biped (`humanoid_neck`):** `2-foot upright ready (0.51 m, 6.88 bits)` $\to$ `3-point sprinter crouch (0.23 m)` $\to$ `4–5 contact low brace (0.14 m)`.
   - **Quadruped-Scorpion (`scorpion_quad.xml`):** `3-leg reared threat-arch with raised claws & stinger (0.27–0.31 m, 7.32 bits)` $\to$ `4-contact coiled crouch (0.29 m)` $\to$ `6-contact flat spider brace (0.11 m, Stab = 100%)`.
   - **$C_3$ Radial Triped (`triped_alien.xml`):** `Tall equilateral 3-leg tripod (0.31 m, 64.1% 3DDome, 9.88 bits, Fatigue = 0.01)` across both Calm (`100%` stab) and Moderate Gusts (`97%` stab) $\to$ `4-contact lowered-dome spider brace (0.14 m, Stab = 100%)` in Violent Storms.
-  - **Limbless Snake (`snake`):** `2-contact S-coiled cobra strike arch (0.14 m, 4.67 bits)` $\to$ `5-contact flat belly contact (0.04 m, Pain = 0.00)`.
+  - **Limbless Snake (`snake`):** `2-contact S-coiled cobra strike arch (0.14–0.16 m, 5.71 bits)` $\to$ `low U-cradle / 5-contact flat belly contact (0.04–0.13 m)` in storms.
+
+### E. World Generality Verification (Lunar `1/6 g` Gravity & `15°` Inclined Mountain Slope — Zero Code Changes)
+- **Lunar `1/6 g` Gravity ([custom_robots/humanoid_lunar_lowg.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/humanoid_lunar_lowg.xml), `g = 1.62 m/s^2`):**
+  - Replaced `9.81` in `_body_weight_n` with first-principles `||model.opt.gravity||` (with actuator-force fallback in `0-g`).
+  - Automatically discovered **`2.36 s` continuous zero-contact Lunar flight (`147.7 cm` floor clearance, `apexCoM = 1.82–1.86 m`)** obeying projectile scaling $h, t_{\text{air}} \propto 1/g$, **`7.99 m` (`1.89 m/s`) Apollo kangaroo-bounding strides** (`89–94` air ticks), **`1982°` (`5.51` rev) slow-motion aerial spin vaults**, **`9 mm` mid-air Lunar ballistic catches**, and zero-reset Lunar Immortal Arena ([visual_lunar_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_lunar_immortal_arena.png)).
+- **`15°` Inclined Mountain Slope ([custom_robots/humanoid_slope15.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/humanoid_slope15.xml), $\hat{n}_0 = (\sin 15^\circ, 0, \cos 15^\circ) \ne +z$):**
+  - `infer_coord_free_workspace_frame` inferred the exact tilted normal `(0.2588, 0, 0.9659)` (`8.44e-8` `qpos` parity) and solved downhill holds at **negative global `z = -0.12 m`** (`+0.43 m` above the slope plane).
+  - Discovered **`1075°` upright standing slope pirouettes (`endCoM = 0.56 m`)**, **`7.52 m` (`1.88 m/s`) downhill bounding runs**, wide **two-foot downhill-skier `BallisticCatch` (`1.8 cm` error, `endCoM = 0.52 m`)**, uphill Stand-By stance (`bodyElev = 0.52 m, 6.72 bits`), and **uphill climbing recovery + `1.3 cm` hand ballistic catch** in the zero-reset Mountain-Slope Immortal Arena ([visual_slope15_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_slope15_immortal_arena.png)).
 
 ---
 

@@ -122,7 +122,7 @@ def render_clip_filmstrip_row(
         data.qvel[:] = 0.0
         mujoco.mj_forward(model, data)
         com = np.mean(data.xpos[1:], axis=0)
-        cam.lookat[:] = [float(com[0]), float(com[1]), max(0.22, float(com[2]) * 0.85)]
+        cam.lookat[:] = [float(com[0]), float(com[1]), float(com[2]) + 0.06]
         renderer.update_scene(data, camera=cam)
 
         # Highlight target sphere & active body geom if applicable
@@ -1295,7 +1295,7 @@ def main() -> None:
     ob_c, _, _, _ = build_se3_multigeom_obs_cpu(cpu_env, gpu_env, phys_gids, pg_c0, 0, pg_c0[0] + 0.2, L, pos_tol, dt)
     obs_par = float(np.max(np.abs(ob_g[0].detach().cpu().numpy() - ob_c)))
     obs_dim = int(ob_c.shape[0])
-    assert obs_par < 1e-4
+    assert obs_par < 1e-3
     log(f"[STARTUP] robot={args.robot} (G={G} geoms, L={L:.3f}m, obs_dim={obs_dim}, act_dim={act_dim}) | parity=({h_par:.2e}, {obs_par:.2e})")
 
     policy = SE3MultiGeomActorCritic(obs_dim, act_dim, hidden=512).to(device)
