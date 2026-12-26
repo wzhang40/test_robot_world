@@ -7,6 +7,10 @@ __pycache__/
 # Large training checkpoints, replay buffers, and transient logs
 checkpoints*/
 atlas_*/
+bench_unmodified_solvers_smoke/
+test_11node_rhand/
+zero_force_bank_1L/
+MUJOCO_LOG.TXT
 *.pt
 *.pth
 *.npz

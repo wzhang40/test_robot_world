@@ -16,6 +16,7 @@ to the agent) for human evaluation and recording interesting movements.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 import gymnasium as gym
 from gymnasium import spaces
@@ -222,8 +223,75 @@ class BlindRobotEnv(gym.Env):
         elif robot == "snake":
             spec = build_snake_playpen_spec(include_walls=False)
             root_name = "snake_head"
+        elif Path(str(robot)).is_file() or str(robot).endswith(".xml"):
+            xml_path = Path(str(robot))
+            if not xml_path.is_file():
+                raise FileNotFoundError(f"Custom robot XML file not found: {xml_path}")
+            spec = mujoco.MjSpec.from_file(str(xml_path))
+            # Auto-name any unnamed bodies, geoms, joints, or actuators so arbitrary third-party MJCFs work out of the box!
+            bi_cnt, gi_cnt, ji_cnt = [0], [0], [0]
+
+            def _ensure_names(b: Any) -> bool:
+                if not b.name:
+                    b.name = f"auto_body_{bi_cnt[0]}"
+                bi_cnt[0] += 1
+                g = b.first_geom()
+                while g is not None:
+                    if not g.name:
+                        g.name = f"auto_geom_{gi_cnt[0]}"
+                    gi_cnt[0] += 1
+                    g = b.next_geom(g)
+                has_j = False
+                j = b.first_joint()
+                while j is not None:
+                    has_j = True
+                    if not j.name:
+                        j.name = f"auto_jnt_{ji_cnt[0]}"
+                    ji_cnt[0] += 1
+                    j = b.next_joint(j)
+                ch = b.first_body()
+                while ch is not None:
+                    if _ensure_names(ch):
+                        has_j = True
+                    ch = b.next_body(ch)
+                return has_j
+
+            cand_root: str | None = None
+            first_wb_body: str | None = None
+            wbc = spec.worldbody.first_body()
+            while wbc is not None:
+                has_j_sub = _ensure_names(wbc)
+                if first_wb_body is None:
+                    first_wb_body = wbc.name
+                if cand_root is None and has_j_sub:
+                    cand_root = wbc.name
+                wbc = spec.worldbody.next_body(wbc)
+            if cand_root is None and first_wb_body is None:
+                raise ValueError(f"Custom XML '{xml_path}' has no body under <worldbody>.")
+            root_name = cand_root or first_wb_body  # type: ignore[assignment]
+
+            for ai, act_s in enumerate(spec.actuators):
+                if not act_s.name:
+                    act_s.name = f"auto_act_{ai}"
+
+            # If worldbody has no static collision floor AND gravity is non-zero, add a clean default ground plane!
+            has_world_geom = False
+            wg = spec.worldbody.first_geom()
+            while wg is not None:
+                if int(wg.contype) != 0 or int(wg.conaffinity) != 0:
+                    has_world_geom = True
+                    break
+                wg = spec.worldbody.next_geom(wg)
+            grav_vec = np.asarray(spec.option.gravity, dtype=np.float64)
+            if (not has_world_geom) and float(np.linalg.norm(grav_vec)) > 1e-4:
+                spec.worldbody.add_geom(
+                    name="auto_floor",
+                    type=mujoco.mjtGeom.mjGEOM_PLANE,
+                    size=[40.0, 40.0, 0.1],
+                    rgba=[0.22, 0.25, 0.30, 1.0],
+                )
         else:
-            raise ValueError(f"Unknown robot '{robot}'.")
+            raise ValueError(f"Unknown robot '{robot}'. Pass a built-in name or path to any MuJoCo .xml file.")
 
         self._root_name = root_name
         self._sensor_groups = inject_full_body_sensors(spec, root_body_name=root_name)
@@ -273,10 +341,16 @@ class BlindRobotEnv(gym.Env):
             self._act_names.append(aname)
             self._joint_names.append(jname)
             cr = np.asarray(self.model.actuator(aname).ctrlrange, dtype=np.float64)
+            if abs(float(cr[1]) - float(cr[0])) < 1e-6:
+                cr = np.array([-1.0, 1.0], dtype=np.float64)
             fr = np.asarray(self.model.actuator(aname).forcerange, dtype=np.float64)
+            f_max = float(np.max(np.abs(fr)))
+            if f_max < 1e-6:
+                gear_mag = max(1.0, float(np.max(np.abs(self.model.actuator(aname).gear))))
+                f_max = gear_mag * max(1.0, float(np.max(np.abs(cr))))
             ctrl_low.append(float(cr[0]))
             ctrl_high.append(float(cr[1]))
-            max_forces.append(max(1e-3, float(np.max(np.abs(fr)))))
+            max_forces.append(max(1e-3, f_max))
 
             j_lim = bool(self.model.joint(jname).limited[0])
             jr = np.asarray(self.model.joint(jname).range, dtype=np.float64)

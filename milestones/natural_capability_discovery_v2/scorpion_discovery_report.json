@@ -1,0 +1,172 @@
+{
+  "robot": "custom_robots/scorpion_quad.xml",
+  "num_geoms_G": 12,
+  "geom_names": [
+    "carapace",
+    "fl_thigh",
+    "fl_shin",
+    "fr_thigh",
+    "fr_shin",
+    "hl_thigh",
+    "hl_shin",
+    "hr_thigh",
+    "hr_shin",
+    "tail_seg1",
+    "tail_seg2",
+    "stinger_tip"
+  ],
+  "L_span_m": 1.1609,
+  "latest_round": 2,
+  "total_ppo_steps": 35389440,
+  "summary": {
+    "round": 2,
+    "steps": 35389440,
+    "wall_s": 439.2,
+    "n_postures": 11,
+    "n_postures_with_waypoints": 19,
+    "n_elevated_postures_35cm": 2,
+    "n_skills_total": 10,
+    "skills_by_type": {
+      "HANG_AND_STAND": 6,
+      "EXTREME_STAND_OR_INVERT": 2,
+      "POINT_TRANSITION": 2
+    },
+    "records": {
+      "max_balanced_body_elev_m": 0.7,
+      "max_balanced_part_elev_m": 1.059,
+      "max_airborne_clear_cm": 11.4,
+      "max_locomotion_travel_m": 0.76,
+      "max_acrobatic_rot_deg": 292.2
+    },
+    "ppo": {
+      "round_holds": 8720,
+      "round_hold_rate": 0.0622,
+      "mean_r": 5.159,
+      "round_wall_s": 213.0,
+      "r_goal": "0.26L",
+      "hold_surv_all": "9/11",
+      "hold_surv_elev35": "0/2",
+      "closed_loop_eval_solved": "3/18",
+      "closed_loop_eval_rate": 0.1667,
+      "closed_loop_med_err_cm": 30.21
+    }
+  },
+  "top_discovered_skills": [
+    {
+      "skill_type": "EXTREME_STAND_OR_INVERT",
+      "label": "UnassistedRise[tail_seg2] part=0.04->1.05m top=1.19m CoM=0.61m (F=0)",
+      "score": 1.6585,
+      "body_elev_m": 0.6485,
+      "part_elev_m": 1.046,
+      "metrics": {
+        "max_com_elev_m": 0.6414,
+        "end_com_elev_m": 0.6092,
+        "net_com_travel_m": 0.7616,
+        "air_s": 0.24,
+        "max_air_clear_cm": 8.64,
+        "max_axis_rot_deg": 292.2,
+        "tail_body_rms_mps": 0.1776,
+        "worst_pen_cm": 1.11
+      }
+    },
+    {
+      "skill_type": "EXTREME_STAND_OR_INVERT",
+      "label": "UnassistedRise[tail_seg1] part=0.09->0.83m top=1.08m CoM=0.63m (F=0)",
+      "score": 1.6106,
+      "body_elev_m": 0.7004,
+      "part_elev_m": 0.8346,
+      "metrics": {
+        "max_com_elev_m": 0.666,
+        "end_com_elev_m": 0.6268,
+        "net_com_travel_m": 0.5817,
+        "air_s": 0.28,
+        "max_air_clear_cm": 11.39,
+        "max_axis_rot_deg": 137.4,
+        "tail_body_rms_mps": 0.2423,
+        "worst_pen_cm": 1.89
+      }
+    },
+    {
+      "skill_type": "POINT_TRANSITION",
+      "label": "TransitionHold[tail_seg2] -> (-0.28,+0.07,+0.54m) in 4.24s",
+      "score": 0.9347,
+      "body_elev_m": 0.2735,
+      "part_elev_m": 0.5047,
+      "metrics": {
+        "max_com_elev_m": 0.349,
+        "end_com_elev_m": 0.2596,
+        "net_com_travel_m": 0.4154,
+        "air_s": 0.04,
+        "max_air_clear_cm": 2.41,
+        "max_axis_rot_deg": 138.1,
+        "tail_body_rms_mps": 0.004,
+        "worst_pen_cm": 1.37
+      }
+    },
+    {
+      "skill_type": "POINT_TRANSITION",
+      "label": "TransitionHold[fr_shin] -> (-0.12,-0.27,+0.36m) in 4.24s",
+      "score": 0.7985,
+      "body_elev_m": 0.1459,
+      "part_elev_m": 0.3465,
+      "metrics": {
+        "max_com_elev_m": 0.2544,
+        "end_com_elev_m": 0.1868,
+        "net_com_travel_m": 0.0708,
+        "air_s": 0.04,
+        "max_air_clear_cm": 0.71,
+        "max_axis_rot_deg": 41.6,
+        "tail_body_rms_mps": 0.0174,
+        "worst_pen_cm": 1.26
+      }
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[stinger_tip] partElev=0.81m bodyElev=0.30m (2.2s F=0)",
+      "score": 0.7037,
+      "body_elev_m": 0.2982,
+      "part_elev_m": 0.8109,
+      "metrics": {}
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[hr_shin] partElev=0.58m bodyElev=0.31m (2.2s F=0)",
+      "score": 0.5958,
+      "body_elev_m": 0.3056,
+      "part_elev_m": 0.5804,
+      "metrics": {}
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[tail_seg2] partElev=0.54m bodyElev=0.27m (2.2s F=0)",
+      "score": 0.5394,
+      "body_elev_m": 0.2713,
+      "part_elev_m": 0.5361,
+      "metrics": {}
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[fr_shin] partElev=0.36m bodyElev=0.29m (2.2s F=0)",
+      "score": 0.4691,
+      "body_elev_m": 0.287,
+      "part_elev_m": 0.3641,
+      "metrics": {}
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[stinger_tip] partElev=0.37m bodyElev=0.26m (2.1s F=0)",
+      "score": 0.4378,
+      "body_elev_m": 0.2552,
+      "part_elev_m": 0.3653,
+      "metrics": {}
+    },
+    {
+      "skill_type": "HANG_AND_STAND",
+      "label": "Hang&Stand[stinger_tip] partElev=0.35m bodyElev=0.14m (2.2s F=0)",
+      "score": 0.3102,
+      "body_elev_m": 0.1375,
+      "part_elev_m": 0.3454,
+      "metrics": {}
+    }
+  ]
+}

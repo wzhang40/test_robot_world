@@ -1,0 +1,99 @@
+<mujoco model="scorpion_quad">
+  <compiler angle="radian" autolimits="true"/>
+  <option timestep="0.004" iterations="80" ls_iterations="40" gravity="0 0 -9.81"/>
+
+  <default>
+    <joint armature="0.025" damping="1.8"/>
+    <geom friction="1.05 0.01 0.002" density="900" condim="3"/>
+    <motor ctrllimited="true" ctrlrange="-1 1"/>
+  </default>
+
+  <visual>
+    <headlight ambient="0.35 0.35 0.38" diffuse="0.7 0.7 0.7" specular="0.2 0.2 0.2"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.20 0.24 0.29" rgb2="0.27 0.31 0.37" width="256" height="256"/>
+    <material name="grid_mat" texture="grid" texrepeat="12 12" reflectance="0.08"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 5.0" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="35 35 0.1" material="grid_mat"/>
+
+    <body name="carapace" pos="0 0 0.24">
+      <freejoint name="root_free"/>
+      <geom name="carapace_geom" type="capsule" fromto="-0.16 0 0 0.16 0 0" size="0.075" rgba="0.22 0.58 0.86 1"/>
+
+      <!-- Front-Left Leg -->
+      <body name="fl_coxa" pos="0.13 0.08 0">
+        <joint name="fl_yaw" type="hinge" axis="0 0 1" range="-0.85 0.85"/>
+        <geom name="fl_thigh" type="capsule" fromto="0 0 0 0.12 0.14 -0.02" size="0.036" rgba="0.28 0.68 0.92 1"/>
+        <body name="fl_tibia_b" pos="0.12 0.14 -0.02">
+          <joint name="fl_knee" type="hinge" axis="-0.7 0.7 0" range="-1.35 1.15"/>
+          <geom name="fl_shin" type="capsule" fromto="0 0 0 0.08 0.09 -0.18" size="0.030" rgba="0.95 0.58 0.18 1"/>
+        </body>
+      </body>
+
+      <!-- Front-Right Leg -->
+      <body name="fr_coxa" pos="0.13 -0.08 0">
+        <joint name="fr_yaw" type="hinge" axis="0 0 1" range="-0.85 0.85"/>
+        <geom name="fr_thigh" type="capsule" fromto="0 0 0 0.12 -0.14 -0.02" size="0.036" rgba="0.28 0.68 0.92 1"/>
+        <body name="fr_tibia_b" pos="0.12 -0.14 -0.02">
+          <joint name="fr_knee" type="hinge" axis="0.7 0.7 0" range="-1.15 1.35"/>
+          <geom name="fr_shin" type="capsule" fromto="0 0 0 0.08 -0.09 -0.18" size="0.030" rgba="0.95 0.58 0.18 1"/>
+        </body>
+      </body>
+
+      <!-- Hind-Left Leg -->
+      <body name="hl_coxa" pos="-0.13 0.08 0">
+        <joint name="hl_yaw" type="hinge" axis="0 0 1" range="-0.85 0.85"/>
+        <geom name="hl_thigh" type="capsule" fromto="0 0 0 -0.12 0.14 -0.02" size="0.038" rgba="0.28 0.68 0.92 1"/>
+        <body name="hl_tibia_b" pos="-0.12 0.14 -0.02">
+          <joint name="hl_knee" type="hinge" axis="-0.7 -0.7 0" range="-1.35 1.15"/>
+          <geom name="hl_shin" type="capsule" fromto="0 0 0 -0.08 0.09 -0.18" size="0.032" rgba="0.95 0.58 0.18 1"/>
+        </body>
+      </body>
+
+      <!-- Hind-Right Leg -->
+      <body name="hr_coxa" pos="-0.13 -0.08 0">
+        <joint name="hr_yaw" type="hinge" axis="0 0 1" range="-0.85 0.85"/>
+        <geom name="hr_thigh" type="capsule" fromto="0 0 0 -0.12 -0.14 -0.02" size="0.038" rgba="0.28 0.68 0.92 1"/>
+        <body name="hr_tibia_b" pos="-0.12 -0.14 -0.02">
+          <joint name="hr_knee" type="hinge" axis="0.7 -0.7 0" range="-1.15 1.35"/>
+          <geom name="hr_shin" type="capsule" fromto="0 0 0 -0.08 -0.09 -0.18" size="0.032" rgba="0.95 0.58 0.18 1"/>
+        </body>
+      </body>
+
+      <!-- 3-Joint Articulated Scorpion/Kangaroo Tail -->
+      <body name="tail_1" pos="-0.18 0 0.03">
+        <joint name="tail_base_pitch" type="hinge" axis="0 1 0" range="-1.65 1.45"/>
+        <joint name="tail_base_yaw" type="hinge" axis="0 0 1" range="-1.10 1.10"/>
+        <geom name="tail_seg1" type="capsule" fromto="0 0 0 -0.20 0 0.10" size="0.038" rgba="0.45 0.82 0.42 1"/>
+        <body name="tail_2" pos="-0.20 0 0.10">
+          <joint name="tail_mid_pitch" type="hinge" axis="0 1 0" range="-1.65 1.55"/>
+          <geom name="tail_seg2" type="capsule" fromto="0 0 0 -0.18 0 0.16" size="0.032" rgba="0.55 0.90 0.48 1"/>
+          <body name="tail_stinger" pos="-0.18 0 0.16">
+            <joint name="tail_tip_pitch" type="hinge" axis="0 1 0" range="-1.65 1.65"/>
+            <geom name="stinger_tip" type="capsule" fromto="0 0 0 0.06 0 0.18" size="0.028" rgba="0.98 0.28 0.35 1"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="m_fl_yaw" joint="fl_yaw" gear="48"/>
+    <motor name="m_fl_knee" joint="fl_knee" gear="56"/>
+    <motor name="m_fr_yaw" joint="fr_yaw" gear="48"/>
+    <motor name="m_fr_knee" joint="fr_knee" gear="56"/>
+    <motor name="m_hl_yaw" joint="hl_yaw" gear="54"/>
+    <motor name="m_hl_knee" joint="hl_knee" gear="64"/>
+    <motor name="m_hr_yaw" joint="hr_yaw" gear="54"/>
+    <motor name="m_hr_knee" joint="hr_knee" gear="64"/>
+    <motor name="m_tail_pitch" joint="tail_base_pitch" gear="62"/>
+    <motor name="m_tail_yaw" joint="tail_base_yaw" gear="46"/>
+    <motor name="m_tail_mid" joint="tail_mid_pitch" gear="48"/>
+    <motor name="m_tail_tip" joint="tail_tip_pitch" gear="36"/>
+  </actuator>
+</mujoco>

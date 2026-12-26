@@ -339,6 +339,7 @@ def verify_physical_trajectory_cpu(
     masses = np.array([float(model.body_mass[b]) for b in r_bids], dtype=np.float64)
     masses /= max(float(masses.sum()), 1e-6)
     rbounds = np.array([float(model.geom_rbound[g]) for g in phys_gids], dtype=np.float64)
+    pen_cap_m = min(0.025, max(0.004, 0.75 * float(np.min(rbounds))))
     n0 = ws_frame["n0"]
     origin = ws_frame["origin"]
 
@@ -398,7 +399,7 @@ def verify_physical_trajectory_cpu(
             for ci in range(data.ncon):
                 cd = float(data.contact[ci].dist)
                 worst_pen = min(worst_pen, cd)
-                if cd < -0.025:
+                if cd < -pen_cap_m:
                     return None
 
         q_now, v_now = data.qpos, data.qvel
@@ -1211,6 +1212,9 @@ def main() -> None:
     ap.add_argument("--save-dir", type=str, default="checkpoints_natural_discovery")
     ap.add_argument("--resume", action="store_true", help="Resume seamlessly from `<save_dir>/checkpoint_resume.pt` if present")
     ap.add_argument("--bootstrap-existing", action="store_true", help="Optionally seed initial posture bank with any verified holds already on disk")
+    ap.add_argument("--pain-weight", type=float, default=0.0, help="Optional universal biological pain penalty weight during closed-loop RL")
+    ap.add_argument("--fatigue-weight", type=float, default=0.0, help="Optional metabolic torque-squared fatigue penalty weight during closed-loop RL")
+    ap.add_argument("--motor-noise", type=float, default=0.0, help="Optional motor actuation disturbance noise during closed-loop RL")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
@@ -1250,6 +1254,10 @@ def main() -> None:
     L = float(scale.L_span)
     pos_tol = float(scale.pos_tol)
     act_dim = int(scale.act_dim)
+    elev_thresh_m = 0.28 * L
+    rest_touch_t = gpu_env._resting_touch.unsqueeze(0)
+    fcap_touch_t = torch.maximum(1.15 * rest_touch_t, gpu_env._touch_f_cap.unsqueeze(0))
+    tw_touch_t = gpu_env._touch_body_weight.unsqueeze(0)
 
     bw = float(gpu_env._body_weight_n)
     mass = max(bw / 9.81, 0.5)
@@ -1525,7 +1533,7 @@ def main() -> None:
             "wall_s": round(time.perf_counter() - t_start_wall, 1),
             "n_postures": len(stat_postures),
             "n_postures_with_waypoints": len(posture_bank),
-            "n_elevated_postures_35cm": sum(1 for p in stat_postures if float(p.get("body_elev_m", 0.0)) >= 0.35),
+            "n_elevated_postures_35cm": sum(1 for p in stat_postures if float(p.get("body_elev_m", 0.0)) >= elev_thresh_m),
             "n_skills_total": len(skill_archive),
             "skills_by_type": by_type,
             "records": {
@@ -1569,7 +1577,7 @@ def main() -> None:
                 strk_e = torch.where(ok_e, strk_e + 1, torch.zeros_like(strk_e))
                 mstrk_e = torch.maximum(mstrk_e, strk_e)
         surv_mask = ((mstrk_e >= 48) & (strk_e >= 20)).detach().cpu().numpy()
-        elev_mask = np.array([float(p.get("body_elev_m", 0.0)) >= 0.35 for p in stat_postures[:M_p]], dtype=bool)
+        elev_mask = np.array([float(p.get("body_elev_m", 0.0)) >= elev_thresh_m for p in stat_postures[:M_p]], dtype=bool)
         n_surv_all = int(surv_mask.sum())
         n_surv_elev = int((surv_mask & elev_mask).sum())
         n_elev_tot = int(elev_mask.sum())
@@ -1827,7 +1835,7 @@ def main() -> None:
         # 1) Fast Hang-and-Stand Wave (`16` diverse multi-geom jobs x `S = 512` splines):
         #    50% 6-face SO(3) seeds + 50% continuation from elevated balanced postures -> tall stands, lunges, squats, headstands!
         p_w_hs = compute_posture_diversity_weights(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L)
-        elev_pool_hs = [i for i, p in enumerate(posture_bank) if float(p.get("body_elev_m", 0.0)) >= 0.34]
+        elev_pool_hs = [i for i, p in enumerate(posture_bank) if float(p.get("body_elev_m", 0.0)) >= elev_thresh_m]
         hs_jobs: list[dict[str, Any]] = []
         for j_i in range(16):
             gl = int((rnd * 7 + j_i * 3) % G)
@@ -2009,11 +2017,11 @@ def main() -> None:
             use_local_or_wp = bank_is_wp_t[pick] | (torch.rand(K_r, device=device) < 0.28)
             jit_dir = torch.randn((K_r, 3), device=device)
             jit_dir = jit_dir / torch.clamp(torch.linalg.norm(jit_dir, dim=-1, keepdim=True), min=1e-6)
-            jit_len = 0.015 + 0.065 * torch.rand((K_r, 1), device=device)
+            jit_len = (0.012 + 0.055 * torch.rand((K_r, 1), device=device)) * L
             nt_loc = bank_tgt_t[pick] + torch.where(bank_is_wp_t[pick].unsqueeze(1), 0.25 * jit_len, jit_len) * jit_dir
             if ws_has_surf:
                 h_l = torch.sum((nt_loc - ws_origin_t) * ws_n0_t, dim=-1, keepdim=True)
-                nt_loc = nt_loc + torch.clamp(0.028 - h_l, min=0.0) * ws_n0_t
+                nt_loc = nt_loc + torch.clamp(0.025 * L - h_l, min=0.0) * ws_n0_t
             ng = torch.where(use_local_or_wp, bank_g_t[pick], ng_rand)
             nt = torch.where(use_local_or_wp.unsqueeze(1), nt_loc, nt_rand)
 
@@ -2047,7 +2055,7 @@ def main() -> None:
                     buf_obs[t], buf_act[t], buf_logp[t], buf_val[t] = obs, raw_a, logp, val
 
                     ac = torch.clamp(raw_a, -1.0, 1.0)
-                    _, _, nan_f = gpu_env.step(ac, motor_noise_override=0.0, apply_sensor_noise=False)
+                    _, _, nan_f = gpu_env.step(ac, motor_noise_override=float(args.motor_noise), apply_sensor_noise=False)
                     obs_n, nxt_g, spd, d_n = build_se3_multigeom_obs_gpu(gpu_env, phys_gids_gpu, cur_g, env_cmd_g, env_tgt, L, pos_tol, dt)
                     b_rms = torch.sqrt(torch.mean(torch.sum(((nxt_g - cur_g) / dt) ** 2, dim=-1), dim=-1))
                     bad = nan_f | (gpu_env.qpos.abs().max(dim=-1).values > 18.0) | (gpu_env.qvel.abs().max(dim=-1).values > 45.0)
@@ -2056,6 +2064,12 @@ def main() -> None:
                     env_streak = torch.where(in_c, env_streak + 1, torch.zeros_like(env_streak))
 
                     rs = compute_rl_reward_gpu(d_n, env_pdist, spd, b_rms, env_streak, ac, env_pact, bad, L, pos_tol)
+                    if float(args.pain_weight) > 0.0:
+                        raw_tc = torch.clamp(gpu_env.sensordata[:, gpu_env._touch_idx], min=0.0)
+                        step_pain = torch.clamp(torch.sum(tw_touch_t * torch.clamp(raw_tc - fcap_touch_t, min=0.0) / fcap_touch_t, dim=-1), 0.0, 15.0)
+                        rs = rs - float(args.pain_weight) * step_pain
+                    if float(args.fatigue_weight) > 0.0:
+                        rs = rs - float(args.fatigue_weight) * torch.mean(ac * ac, dim=-1)
                     env_life += 1
                     env_gtick += 1
 

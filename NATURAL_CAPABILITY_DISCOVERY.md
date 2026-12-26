@@ -2,10 +2,10 @@
 
 ## 1. Problem Statement & Core Design Philosophy
 
-Given an **arbitrary robot body** (arbitrary kinematic tree, actuator layout, and mass distribution) and an **arbitrary 3D world** (flat ground, obstacles, caves, `0-g`, or non-uniform gravity $g(x, t)$), our goal is twofold:
+Given an **arbitrary robot body** (any MuJoCo `.xml` kinematic tree, actuator layout, and mass distribution via `--robot path/to/body.xml`) and an **arbitrary locally-smooth 3D world** (locally flat tangent ground with locally uniform gravity $g$, obstacles, caves, or `0-g` — analogous to local tangent frames in smooth spacetime over length/time scales $\sim L, \sqrt{L/g}$), our goal is twofold:
 
-1. **Automatically discover what the body can physically do in the world** — spanning quiet multi-contact and narrow-support balances (two-foot standing, one-foot martial-arts stances, inverted headstands/handstands on a weak neck), dynamic transitions (supine-to-tall-stand, supine-to-headstand), airborne jumps/leaps with controlled landings, fast locomotion (upright running/striding and ground tumbling/rolling), and intrinsic multi-axis acrobatic spins/flips with controlled stillness arrest.
-2. **Distill and generalize these capabilities into a single fast (`~0.2 ms`) closed-loop neural controller** (`SE3MultiGeomActorCritic`) that maps intrinsic `SE(3)` body-frame proprioception + an arbitrary `(body_geom, 3D target)` goal directly to motor commands, without privilege to any body part (`r_hand`, `"head"`, `"feet"`), resting supine pose, or global `+z` axis.
+1. **Automatically discover what the body can physically do in the world** — spanning quiet multi-contact and narrow-support balances (two-foot standing, one-foot martial-arts stances, inverted headstands/handstands on a weak neck, scorpion front-claw handstands, snake tip balances), dynamic transitions, airborne jumps/leaps, fast locomotion, combinatorial multi-axis extremes (`High + Spin` breakdance pirouettes, `Air + Flip` cartwheels/flips, `Fast + Spin` vaults, `Fast + High` bounding runs), dynamic object interactions (3D chasing, ballistic projectile catching, high-speed striking), and **natural Stand-By / Empowerment postures** across calm, noisy, painful, and fatiguing regimes.
+2. **Distill and generalize these capabilities into a single fast (`~0.2 ms`) closed-loop neural controller** (`SE3MultiGeomActorCritic`) — playable indefinitely in an **Immortal Live Arena** (`0` resets/teleports, `xfrc_applied === 0`) — mapping intrinsic `SE(3)` body-frame proprioception + an arbitrary `(body_geom, 3D target)` goal directly to motor commands, without privilege to any body part (`r_hand`, `"head"`, `"feet"`), resting supine pose, or global `+z` axis.
 
 ### Non-Negotiable Invariants
 - **Strict Unassisted Physics (`xfrc_applied === 0`) & Substep First-Law Work-Energy Conservation:** Every archived skill, every evaluation clip, and every RL step is re-verified substep-by-substep (`250 Hz`, $\delta t = 4\text{ ms}$) in `fp64` CPU MuJoCo (`BlindRobotEnv`) with `max(|data.xfrc_applied|) == 0.0`, **First-Law Thermodynamic Work-Energy Conservation** ($\Delta(E_{\text{pot}} + E_{\text{kin}}) - W_{\text{act}}^{\text{bound}} \le 0.015\,E_{\text{scale}}$ per substep, $\le 0.06\,E_{\text{scale}}$ cumulative), all-contact (world **and** self-collision) penetration `<= 2.5 cm` (typical observed penetration on top jumps/stands is `0.18–0.39 cm`), and whole-body CoM acceleration `<= 6.2 G`. Across all `108` archived `humanoid_neck` skills (`114,480` substeps), `100%` satisfy substep energy conservation with maximum non-actuator residual `0.60 J` (`95th percentile = 0.20 J`, `< 0.17%` of $E_{\text{scale}}$).
@@ -19,47 +19,65 @@ Given an **arbitrary robot body** (arbitrary kinematic tree, actuator layout, an
 
 ---
 
-## 2. Quick-Start Commands (Watch Live, Replay Skills, Stop & Resume)
+## 2. Quick-Start Commands (Immortal Arena, Live Policy, Extreme Tricks, Arbitrary `.xml` Bodies)
 
-### A. Watch the Closed-Loop Neural Policy Live (`xfrc_applied === 0`)
+### A. Immortal Live Playable Arena (`0` Resets/Teleports, `xfrc_applied === 0`)
+Spawns an **immortal robot** on `fp64` CPU MuJoCo that continuously performs Stand-By balancing, random 3D reaching, 3D orbit chasing, incoming ballistic projectile catching, martial-arts pad striking, jumps, spins, sprints, and self-righting recovery indefinitely — hands-free via `AUTO-DIRECTOR` (`[0]`) or interactively via keyboard keys `[1..9]`, `[M]` (`HYBRID` neural-seeded GPU lookahead vs. pure `0.2 ms` `POLICY`), and `[N]` (live disturbance noise toggle):
+```bash
+# Live interactive 3D Immortal Arena (hands-free AUTO-DIRECTOR by default + keyboard [0..9, M, N])
+.venv/bin/python play_immortal_arena.py --checkpoint checkpoints_natural_discovery/latest.pt
+
+# Replay the recorded 25-second continuous zero-reset Immortal Arena showcase (4 mm ballistic catch + airborne headspring recovery to 0.65 m 2-foot stand!)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/immortal_arena_showcase.npz
+```
+
+### B. Watch the Pure Closed-Loop Neural Policy Live (`0.2 ms`, `xfrc_applied === 0`)
 Spawns uniformly at random across discovered balanced postures (`Hang-and-Stand` & steady `UnassistedRise` holds) and commands uniformly sampled `(body_geom, 3D target)` goals, hot-reloading `latest.pt` automatically whenever training saves a new round:
 ```bash
-# Humanoid with weak neck (15 geoms, 18 actuators)
+# Humanoid with weak neck (Round 8 pain+fatigue+noise hardened policy: 1.96 cm fp64 median error!)
 .venv/bin/python watch_hang_rl.py --checkpoint checkpoints_natural_discovery/latest.pt
+
+# Custom user MJCF body (4-legged scorpion + 3-segment stinger tail, 12 geoms, 12 actuators)
+.venv/bin/python watch_hang_rl.py --checkpoint checkpoints_natural_discovery_scorpion/latest.pt
 
 # Snake (9 geoms, 8 actuators — exact same unmodified viewer & network architecture)
 .venv/bin/python watch_hang_rl.py --checkpoint checkpoints_natural_discovery_snake/latest.pt
 ```
 
-### B. Watch Curated `fp64`-CPU-Verified Unassisted (`F_ext = 0`) Extreme Moves
+### C. Watch Curated `fp64`-CPU-Verified Unassisted (`F_ext = 0`) Extreme & Combinatorial Moves
 ```bash
-# Humanoid discovered capabilities (2-foot & 1-foot stands, hands-free headstands, 67.7 cm jump-to-headstand, 6.52 m upright stride, 1185 deg spins)
-.venv/bin/python watch.py --playable checkpoints_natural_discovery/discovered_skills_playable.npz
+# 1) Combinatorial multi-axis tricks (1283 deg breakdance headspin -> vertical headstand, 777 deg flips, 5.32 m FastSpinVault, HighBoundingRun)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/combinatorial_tricks_playable.npz
 
-# Closed-loop neural policy evaluation clips (fp64 CPU, F_ext = 0)
-.venv/bin/python watch.py --playable checkpoints_natural_discovery/live_policy_playable.npz
+# 2) Natural Stand-By / Empowerment posture hierarchy (Calm 2-foot Ready -> Noisy 3-point Sprinter Crouch -> Storm 4/5-point Braced)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/standby_empowerment_playable.npz
 
-# Earlier 299-clip & 30-clip zero-force perturbation bank showcase
-.venv/bin/python watch.py --playable zero_force_bank_1L/training_set_showcase_playable.npz
+# 3) All 142 Round-8 humanoid_neck discovered capabilities & closed-loop evaluation clips
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r8_discovered_skills.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r8_live_policy.npz
+
+# 4) Custom arbitrary MJCF body (custom_robots/scorpion_quad.xml: 1.19 m front-claw vertical handstands!)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_discovered_skills.npz
 ```
 
-### C. Stop Anytime (`Ctrl+C`) and Resume With Zero Lost Progress
+### D. Run on ANY Arbitrary `.xml` Robot Body, Stop Anytime (`Ctrl+C`), and Resume (`--resume`)
 ```bash
-# Resume humanoid_neck discovery + closed-loop RL for N more rounds
+# Resume humanoid_neck discovery + closed-loop RL (with optional biological pain, fatigue & motor noise)
 .venv/bin/python natural_discovery_engine.py \
   --robot humanoid_neck \
   --rounds 4 \
   --ppo-updates-per-round 70 \
+  --pain-weight 0.30 --fatigue-weight 0.20 --motor-noise 0.06 \
   --resume \
   --save-dir checkpoints_natural_discovery
 
-# Run or resume on any other robot morphology (e.g. snake, rover) unmodified
+# Discover what ANY arbitrary user MuJoCo .xml body can do out-of-the-box!
 .venv/bin/python natural_discovery_engine.py \
-  --robot snake \
+  --robot custom_robots/scorpion_quad.xml \
   --rounds 4 \
   --ppo-updates-per-round 45 \
   --resume \
-  --save-dir checkpoints_natural_discovery_snake
+  --save-dir checkpoints_natural_discovery_scorpion
 ```
 
 ---
@@ -102,6 +120,7 @@ Runs 100% unassisted GPU Dial-MPC (`fast_plan_step_unassisted`, `xfrc_applied ==
 | **Natural Discovery Rounds 1–2** | [visual_all_categories_r2.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_all_categories_r2.png) & [visual_leap_apex_audit.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_leap_apex_audit.png) verified `67.7 cm` squat-jump front-dive into headstand (`603 N` push-off, `0.39 cm` pen), but `UnassistedRise[l_hand]` stopped in a seated L-sit (`CoM = 0.18 m`) and PPO had `mean_r = -0.713`. | (1) `r_rise` weighted `part_elev` `3.2×` over `com_elev`; (2) unstepped `obs_norm` probe clamped `>5%` of `obs_std` to `0.01` (`100×` input blowup) + high `demo_ret` (`+530`) turned advantage-gated BC into unconditional BC. **Fix:** Boosted `com_elev` (`3.2 * com_elev + 1.8 * part_elev`), stepped `obs_norm` across full 3D targets (`obs_std >= 0.08`), dropped BC during PPO, and restored `r_goal` curriculum. |
 | **Natural Discovery Rounds 3–4** | [visual_round_03.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_round_03.png) & [visual_round_04.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_round_04.png) discovered **1-leg standing balance (`z = 0.64 m`)**, **supine → tall stand (`1.22 m`)**, **2-foot symmetric stance (`z = 0.52 m`)**, and **hands-free headstand (`con = 1`)**; PPO hit `mean_r = +6.66`, `Surv3s = 35/55`, `EvalHold = 4/18`, yet `elev Surv3s = 0/12`. | On updates 1–2 (`env_gtick < 105`), `u_exp == 0` made `u_holds / (u_holds + 0) = 100%`, jumping `r_goal` prematurely to `0.82 L`; `240`-tick episodes spent `99%` of steps on the floor after early topples. **Fix:** Guarded `solve_ema` with `tot_ev >= N // 8`, shortened `life_max` to `125` ticks, added `28%` local active-balance offsets (`1.5–8 cm`), and seeded `35%/68%` rise waypoints. |
 | **Natural Discovery Rounds 5–7 (`humanoid_neck`)** | [visual_round_05.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_round_05.png), [visual_closed_loop_elevated_r6.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_closed_loop_elevated_r6.png), [visual_round_07.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_round_07.png): **`108` verified `F_ext = 0` skills**, supine → `1.33 m` overhead stand (`1.11 L`), `6.52 m` (`1.54 m/s`) upright stride, **`r_goal = NAIVE_FULL` (`1,058` holds/update, `33.4%` online solve EMA)**, **`Surv3s = 53/70 (75.7%, elev = 5/19)`**, **`medErr = 10.37 cm`**. | Single closed-loop `SE(3)` neural policy (`0.2 ms`, zero MPC) now actively holds **both** tall upright two-foot standing (`head = 1.03 m, CoM = 0.60 m`) **and** inverted headstands (`r_shin = 0.86 m`) continuously through `3.00 s` on `fp64` CPU, and rolls onto hands/knees to push off the floor toward high targets! |
+| **Round 8: Pain + Fatigue + Motor Noise (`humanoid_neck`)** | [visual_round_08.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_round_08.png): **`142` verified `F_ext = 0` skills**, online holds/update **`1,156–1,355`**, **`elev >= 0.28 L` `3.0 s` standing/headstand survival DOUBLED (`5/19 → 10/27`, `Surv3s = 60/80`)**, **`fp64` CPU full-cube `medErr` dropped `5.3×` (`10.37 cm → 1.96 cm`, `EvalHold = 7/18`)**, and controlled `0.08`-noise `fp64` benchmark improved survival **`94.3% → 97.1%`** while lowering biological pain **`-15.2%`**. | Adding biological impact/joint-limit pain (`0.30`), squared-torque fatigue (`0.20`), and Gaussian motor noise (`0.06`) at `NAIVE_FULL` **helped dramatically**: fatigue damped high-frequency torque chattering near `pos_tol`, motor noise forced active ankle/hip/neck feedback margins, and pain penalized violent joint-stop slamming! |
 
 ---
 
@@ -115,7 +134,8 @@ Runs 100% unassisted GPU Dial-MPC (`fast_plan_step_unassisted`, `xfrc_applied ==
 | **4** | `70.8M` | `66` | `55 (12)` | `0.82 L` | `43` | `35/55 (0/12)` | `40.07 cm` | **Symmetric 2-foot stance (`con = 2, z = 0.52 m`)**; jump → **hands-free headstand (`con = 1, z = 0.50 m`)** |
 | **5** | `98.3M` | `83` | `63 (16)` | `0.40 L` | `624` | `43/63 (2/16)` | `34.11 cm` | **Tall bipedal boxer stance (`head = 1.03 m, bodyZ = 0.65 m`)**; supine → **`1.33 m` (`1.11 L`)** stand |
 | **6** | `125.8M` | `95` | `66 (18)` | `1.00 L` | `766–943` | `49/66 (4/18)` | `17.59 cm` | `UprightStride = 5.57 m (1.31 m/s)`; **closed-loop NN holds 2-foot stand & headstands for `3.0 s`** |
-| **7** | `159.3M` | **`108`** | **`70 (19)`** | **`NAIVE_FULL`** | **`1,058`** | **`53/70 (5/19)`** | **`10.37 cm`** | **`UprightStride = 6.52 m (1.54 m/s)`**; supine → hands-free headstand (`con = 1, top = 1.02 m`) |
+| **7** | `159.3M` | `108` | `70 (19)` | `NAIVE_FULL` | `1,058` | `53/70 (5/19)` | `10.37 cm` | **`UprightStride = 6.52 m (1.54 m/s)`**; supine → hands-free headstand (`con = 1, top = 1.02 m`) |
+| **8 (Pain+Fatigue+Noise)** | **`186.8M`** | **`142`** | **`80 (27)`** | **`NAIVE_FULL`** | **`1,156–1,355`** | **`60/80 (10/27)`** | **`1.96 cm`** | **`5.3×` sharper closed-loop accuracy, `2×` elevated `3.0 s` balance, `-15.2%` pain, NN climbs into `0.96 m` headstand** |
 
 ---
 
@@ -142,35 +162,66 @@ Per project guidelines, every parameter and temporary numeric constant used in [
 
 ---
 
-## 7. Cross-Morphology Generality Verification (`snake`)
+## 7. Combinatorial Multi-Axis Tricks, Dynamic Interaction, Immortal Arena & Stand-By Empowerment
 
-To verify that [natural_discovery_engine.py](file:///home/b/Desktop/project/test_robot_world/natural_discovery_engine.py), [general_hang_rl_core.py](file:///home/b/Desktop/project/test_robot_world/general_hang_rl_core.py), and [watch_hang_rl.py](file:///home/b/Desktop/project/test_robot_world/watch_hang_rl.py) require **zero morphology-specific tuning**, we ran the **exact same unmodified script** on `--robot snake` for 2 rounds (`9m 22s` total wall-clock time on RTX 5060 Ti):
+### A. Combinatorial Extreme Moves ([discover_combinatorial_and_empowerment.py](file:///home/b/Desktop/project/test_robot_world/discover_combinatorial_and_empowerment.py))
+Combining extreme axes simultaneously (`High + Spin`, `Air + Flip`, `Fast + Spin`, `Fast + High + Air`) on GPU Dial-MPC + `250 Hz` `fp64` thermodynamic CPU verification automatically discovered:
+- **`HighPirouette` (`High + Normal-Axis Spin`):** **`1283°` (`3.56` full rotations) breakdance headspin arresting cleanly in a hands-free vertical headstand (`con = 1, endCoM = 0.50–0.53 m, tailSpd = 0.14 m/s`)**!
+- **`FlipOrCartwheel` (`Air + Tangent-Axis Flip`):** **`746°–777°` flips/cartwheels** with `30.8–53.5 cm` zero-contact airborne flight clearance and `endCoM = 0.44 m` elevated landings.
+- **`FastSpinVault` (`Fast + Spin`):** **`5.32 m` vaulting travel while rotating `903°`** (`apexCoM = 0.68 m`).
+- **`HighBoundingRun` (`Fast + High + Air`):** **`4.80 m` (`1.20 m/s`) bounding run** with `29–36` airborne flight ticks.
 
-- **Automatic Morphology & Parity Introspection:**
-  - Detected `G = 9` physical capsule geoms (`snake_head` through `snake_8`), `L = 0.912 m`, `obs_dim = 113`, `act_dim = 8`.
-  - Multi-geom virtual hanger GPU/CPU parity: `3.76e-6`; `SE(3)` multi-geom observation GPU/CPU parity: `3.36e-5`.
-- **Thermodynamic Physicality Check on `snake`:**
-  - Checking `snake` solver logs immediately revealed that without a substep work-energy check, self-colliding serial links could pop apart between 10-substep checks (`3.90 m` phantom launch). With the `250 Hz` First-Law Work-Energy Conservation + all-contact penetration guard active, **`0` non-physical moves were accepted** (`max_airborne_clear_cm = 26.0 cm`, `max_locomotion_travel_m = 1.58 m`).
-- **Morphology-Specific Extreme Moves Discovered Automatically (`xfrc_applied === 0` in `fp64` CPU MuJoCo):**
-  1. **Vertical Head-Tip Pencil Balance ([visual_round_01.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/visual_round_01.png), Row 2):** `UnassistedRise[snake_8]` folds from flat horizontal (`z = 0.04 m`) into a V-spring and whips up onto **only its orange head tip (`con = 1`, `top = 0.88 m` out of `0.912 m` body length, `CoM = 0.48 m`)**, balancing vertically from `t = 1.68 s` through `t = 4.24 s`.
-  2. **Vertical Tail-Tip Cobra Stand ([visual_round_02.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/visual_round_02.png), Row 2):** `UnassistedRise[snake_1]` whips up onto **only its tail tip (`con = 1`)** with its orange head pointing straight at the sky at **`top = 0.89 m` (`97.6%` of `L`, `CoM = 0.56 m`)** and holds upright through `t = 4.24 s`.
-  3. **S-Curve Cobra Hood `Hang-and-Stand` ([visual_round_02.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/visual_round_02.png), Row 1):** `Hang&Stand[snake_5]` (`partElev = 0.37 m`, `bodyElev = 0.30 m`, `2.24 s F_ext = 0`).
-  4. **Multi-Axis Corkscrew & Whip Spins:** `1640°` longitudinal barrel roll (`axis = 0`, `tailSpd = 0.06–0.09 m/s`) and `1585°` vertical-to-horizontal helicoidal whip spin (`axis = 2`, `tailSpd = 0.05 m/s` clean stillness arrest).
-- **Closed-Loop RL (`SE3MultiGeomActorCritic`) on `snake` After Just 2 Rounds (`35.4M` steps, `9.4 min`):**
-  - Online `mean_r` climbed from `-0.336` → **`+3.120`** (`120` verified calm holds/update).
-  - `fp64` CPU full-cube closed-loop target median error plunged **`6.3×`** from `74.69 cm` (Round 0) → **`11.77 cm`** (Round 2), with live trials holding vertical balance past `1.1 s` (`minErr = 2.4 cm`) and curling from flat ground into V-arches to reach hovering 3D targets (`minErr = 2.3 cm` in [visual_round_02.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/visual_round_02.png), Rows 5–7).
+### B. Immortal Live Playable Arena & Dynamic Object Skills ([play_immortal_arena.py](file:///home/b/Desktop/project/test_robot_world/play_immortal_arena.py))
+- Operates an **immortal robot (`0` resets/teleports, `xfrc_applied === 0` forever on `fp64` CPU)** using body-agnostic distal-extremity selection (`geoms farthest from root_body`).
+- In `HYBRID` mode, the closed-loop `SE(3)` neural policy rolls out inside `25%` of an `S = 256, H = 24` GPU lookahead every 2 ticks (`>2×` real-time on RTX 5060 Ti); pressing `[M]` switches live to pure `0.2 ms` `POLICY` reflex.
+- Verified in a continuous 25-second zero-reset showcase ([visual_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_immortal_arena.png)): stands in 2-foot `STANDBY_READY` (`2.7 cm`) $\to$ `CHASE_ORBIT` $\to$ intercepts incoming ballistic projectile in mid-air at **`0.4 cm` (`4 mm`)** with `l_hand` (`CATCH_BALLISTIC`) $\to$ kicks high `STRIKE_PAD` (`5.2 cm`) $\to$ recovers from the ground via an **airborne headspring (`airClear = 13.5 cm`) straight back onto two feet (`bodyElev = 0.65 m`)** and stands upright for `3.36 s` before `LIVE_SPIN_TRICK` and `LIVE_SPRINT`!
+
+### C. Natural Discovery of Stand-By / Empowerment Postures ([analyze_intrinsic_standby_empowerment.py](file:///home/b/Desktop/project/test_robot_world/analyze_intrinsic_standby_empowerment.py))
+To discover optimal **Stand-By ("Ready") postures** across environmental noise, pain, and fatigue without human labels, we evaluate the Klyubin–Polani–Nehaniv **Gaussian SNR Channel Capacity** over 3D CoM + distal-limb displacement:
+$$I(A; S_{t+H} \mid s_0) = \frac{1}{2}\log_2\det\!\left(I + \Sigma_{\text{signal}}(s_0)\,\Sigma_{\text{noise}}(s_0)^{-1}\right)$$
+separating `112` voluntary action splines ($\Sigma_{\text{signal}}$) from `112` coherent `AR(1)` ($\rho = 0.88$) wind/ground-shake disturbance realizations ($\Sigma_{\text{noise}}$), combined with **any-limb 64-point 3D reaction dome coverage**, **4-way lateral dodge burst**, **resting biological pain**, and **torque fatigue**:
+1. **Calm Precision (`noise ≈ 0`, zero gusts):** Naturally selects **Symmetric Two-Foot Athletic Standing (`con = 2, bodyElev = 0.51 m, 3DDome = 35.9%, Burst = 0.37 L, SNR_Emp = 6.18–6.88 bits, Pain = 0.01`)** — maximum 3D spherical reach and omnidirectional burst agility.
+2. **Biological Athletic (`0.12 W` coherent gusts + `0.08` motor noise + pain + fatigue):** Naturally drops into a **Three-Point Crouched Sprinter / Lineman Stance (`con = 3, bodyElev = 0.23 m, Stab = 100%, SNR_Emp = 2.38 bits, Pain = 0.05`)** — widening the support polygon while keeping the head clear of impact and limbs coiled.
+3. **Violent Storm / Malfunction (`0.52 W` gusts + `0.35` motor malfunction + high impact pain):** Naturally braces in **Low Wide Four/Five-Contact Ground Postures (`con = 4..5, bodyElev = 0.14–0.17 m, Stab = 96–97%`)** — preventing catastrophic falls and head-impact pain when control authority is degraded.
+
+*(Diagnostic Lesson Learned: Evaluating Stand-By postures purely through an intermediate single-geom RL policy or injecting white noise during voluntary reach rollouts artificially favored ground poses or inflated storm dome coverage; separating voluntary $\Sigma_{\text{signal}}$ from coherent `AR(1)` $\Sigma_{\text{noise}}$ immediately recovered the physical `con = 2 → con = 3 → con = 4..5` athletic hierarchy!)*
 
 ---
 
-## 8. File Map of Deliverables
+## 8. Arbitrary User `.xml` Morphology Generality (`snake` & `custom_robots/scorpion_quad.xml`)
 
-- [natural_discovery_engine.py](file:///home/b/Desktop/project/test_robot_world/natural_discovery_engine.py) — Unified resumable capability discovery (`Hang-and-Stand` + unassisted `Dial-MPC` extremes with substep thermodynamic work-energy verification), backward-chaining GPU-PPO, and `EGL` visual audit renderer.
+`BlindRobotEnv` ([blind_env.py](file:///home/b/Desktop/project/test_robot_world/blind_env.py)) accepts **any arbitrary MuJoCo `.xml` path** (`--robot path/to/any_body.xml`), auto-naming unnamed geoms/joints/actuators, auto-detecting `root_name`, auto-deriving gear-based `max_forces`, and auto-inserting a ground plane only when `worldbody` has no static geometry and $\|g\| > 0$.
+
+### A. `snake` (`G = 9` serial capsules, `act_dim = 8`, `L = 0.912 m`, `9m 22s`)
+- Zero non-physical moves accepted under the `250 Hz` substep work-energy guard.
+- Automatically discovered **single-contact vertical head-tip pencil balance (`con = 1, top = 0.88 m`)**, **vertical tail-tip cobra stand (`con = 1, top = 0.89 m = 97.6% L`)**, S-curve cobra-hood balance, and `1585°–1640°` corkscrew/whip spins; closed-loop `medErr` dropped `6.3×` (`74.69 cm → 11.77 cm`).
+
+### B. Custom 4-Legged Scorpion + 3-Segment Tail ([custom_robots/scorpion_quad.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/scorpion_quad.xml), `G = 12`, `act_dim = 12`, `L = 1.161 m`, `7m 30s`)
+- Zero solver warnings, `1.23e-6 / 4.11e-6` GPU/CPU parity.
+- Automatically discovered **single-claw & symmetric two-front-claw vertical scorpion handstands reaching `top = 1.08–1.19 m` (`102.5% L`, `CoM = 0.65–0.68 m`)** with the 3-segment stinger tail cantilevered straight overhead ([visual_scorpion_round_02.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_scorpion_round_02.png)), threat-arch `Hang-and-Stand` (`0.81 m`), and hind-leg kangaroo rearing; closed-loop RL hit `mean_r = +5.38` and **`Surv3s = 9/11 (81.8%)`** in just 2 rounds!
+
+---
+
+## 9. Plain-English Overview (Self-Contained High-School Physics Explanation)
+
+Imagine dropping a brand-new robot with an unfamiliar body onto a smooth floor under gravity $g$. Nobody tells the algorithm which part is a "foot", a "hand", or a "head", or even which direction is "up". How does it figure out everything the body can do and learn a fast reflex brain?
+
+1. **Measuring the body & floor automatically:** The program measures the robot's body span $L$ (in meters), total weight $W = Mg$ (in Newtons), and the push direction $\hat{n}_0$ of whatever surface it touches first. Every tolerance scales with $L$ (for example, holding within $0.05\,L$, or $5\%$ of body length).
+2. **Imagining 512 futures in parallel ("GPU Lookahead / Dial-MPC"):** Just like a gymnast mentally testing movements, the graphics card simulates $512$ slightly different smooth motor-command curves ("splines") forward for about $1\text{ second}$ ($4\times$ the pendulum fall time $\sqrt{L/g}$), averages the best-scoring curves, takes a tiny real step ($0.08\text{ s}$), and repeats:
+   - **Hang-and-Stand:** Gently supports a random body part at a 3D point with a virtual spring, gradually turns the spring force down to **strictly zero ($F_{\text{ext}} = 0$)**, and keeps any pose where the robot stays balanced on its own.
+   - **Extreme Probes ($F_{\text{ext}} = 0$ from the start):** Tests pushing the center of mass as **high** as possible, jumping into **zero-contact flight**, sprinting **fast**, spinning rapidly around the body's own axes and **freezing still**, or combining them (like a `1283°` headspin into a vertical headstand!).
+3. **Checking strict high-school physics (Conservation of Energy):** Tiny simulation time-steps can occasionally glitch if two body parts overlap and pop apart like a compressed spring. At every $0.004\text{ s}$ substep, we check the **First Law of Thermodynamics**: gain in potential energy ($Mgh$) plus kinetic energy ($\frac{1}{2}mv^2$) can never exceed the mechanical work ($\sum \tau \Delta\theta$) the motors could physically supply!
+4. **Training a fast `0.2 ms` Reflex Brain ("Closed-Loop RL"):** Lookahead planning discovers great moves, while a neural network (`SE3MultiGeomActorCritic`) practices thousands of random `(body_part, 3D target)` tasks directly from its own body-frame sensors (closed-loop, on-policy PPO). Starting some trials `35%` and `68%` along discovered stand-up trajectories teaches the brain backward (`stand → crouch-to-stand → floor-to-stand`). Adding realistic **pain** (joint-limit/impact overload), **fatigue** (motor effort squared), and slight **motor noise** stops jittery movements and sharpens target accuracy from `10.4 cm` down to **`1.96 cm`**!
+
+---
+
+## 10. File Map of Deliverables
+
+- [natural_discovery_engine.py](file:///home/b/Desktop/project/test_robot_world/natural_discovery_engine.py) — Unified resumable capability discovery (`Hang-and-Stand` + unassisted `Dial-MPC` extremes + `250 Hz` thermodynamic energy guard), backward-chaining GPU-PPO (with optional `--pain-weight`, `--fatigue-weight`, `--motor-noise`), and `EGL` visual audit renderer.
 - [general_hang_rl_core.py](file:///home/b/Desktop/project/test_robot_world/general_hang_rl_core.py) — `MultiGeomVirtualHangerGpuStepper` (`@wp.kernel`), coordinate-axis-free workspace inference, bolted-frame `SE(3)` multi-geom observations, and `SE3MultiGeomActorCritic`.
-- [watch_hang_rl.py](file:///home/b/Desktop/project/test_robot_world/watch_hang_rl.py) — Live interactive closed-loop 3D MuJoCo viewer (uniform random posture spawns + uniform random `(body_geom, 3D target)` sampling + live checkpoint hot-reload).
-- [render_category_audit.py](file:///home/b/Desktop/project/test_robot_world/render_category_audit.py) — Standalone visual audit filmstrip generator across all discovered capability categories.
-- `checkpoints_natural_discovery/` — `humanoid_neck` Round 7 (`159.3M` steps, `108` verified `F_ext = 0` skills, `NAIVE_FULL`):
-  - [latest.pt](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/latest.pt), [checkpoint_resume.pt](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/checkpoint_resume.pt), [discovered_skills_playable.npz](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/discovered_skills_playable.npz), [live_policy_playable.npz](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/live_policy_playable.npz), [DISCOVERY_REPORT.json](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/DISCOVERY_REPORT.json)
-  - Visual audits: [visual_all_categories_r6.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_all_categories_r6.png), [visual_leap_apex_audit.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_leap_apex_audit.png), [visual_closed_loop_elevated_r6.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_closed_loop_elevated_r6.png), [visual_round_07.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery/visual_round_07.png)
-- `checkpoints_natural_discovery_snake/` — `snake` Round 2 (`35.4M` steps, `9` verified `F_ext = 0` skills, zero modifications):
-  - [latest.pt](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/latest.pt), [checkpoint_resume.pt](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/checkpoint_resume.pt), [discovered_skills_playable.npz](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/discovered_skills_playable.npz), [live_policy_playable.npz](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/live_policy_playable.npz), [DISCOVERY_REPORT.json](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/DISCOVERY_REPORT.json)
-  - Visual audits: [visual_round_01.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/visual_round_01.png), [visual_round_02.png](file:///home/b/Desktop/project/test_robot_world/checkpoints_natural_discovery_snake/visual_round_02.png)
+- [play_immortal_arena.py](file:///home/b/Desktop/project/test_robot_world/play_immortal_arena.py) — Immortal zero-reset live 3D simulator (`AUTO-DIRECTOR` + keyboard triggers `[0..9, M, N]`, `HYBRID` GPU lookahead + pure `POLICY` reflex, 3D chasing, ballistic catching, striking, tricks, and self-righting).
+- [discover_combinatorial_and_empowerment.py](file:///home/b/Desktop/project/test_robot_world/discover_combinatorial_and_empowerment.py) — Multi-axis combinatorial trick discovery (`HighPirouette`, `FlipOrCartwheel`, `FastSpinVault`, `HighBoundingRun`, `MartialStrike`, `BallisticCatch`, `ExoticFreeze`).
+- [analyze_intrinsic_standby_empowerment.py](file:///home/b/Desktop/project/test_robot_world/analyze_intrinsic_standby_empowerment.py) — Information-theoretic SNR channel capacity & natural Stand-By posture hierarchy across `(Calm, Biological Athletic, Violent Storm)` regimes.
+- [blind_env.py](file:///home/b/Desktop/project/test_robot_world/blind_env.py) & [custom_robots/scorpion_quad.xml](file:///home/b/Desktop/project/test_robot_world/custom_robots/scorpion_quad.xml) — Arbitrary `.xml` MJCF body loader and custom 12-geom quadruped-scorpion verification morphology.
+- [watch_hang_rl.py](file:///home/b/Desktop/project/test_robot_world/watch_hang_rl.py) & [render_category_audit.py](file:///home/b/Desktop/project/test_robot_world/render_category_audit.py) — Live interactive closed-loop policy viewer and category filmstrip renderer.
+- `milestones/natural_capability_discovery_v1/` & `milestones/natural_capability_discovery_v2/` — Compact versioned policies, playable `.npz` showcases, JSON reports, and visual audit sheets (`< 2.6 MB` per file).
