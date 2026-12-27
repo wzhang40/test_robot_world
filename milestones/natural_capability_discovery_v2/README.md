@@ -48,8 +48,9 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_zerog_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/zerog_discovered_skills.npz
 
-# 10) 3D Stepped Parkour / Bouldering Pedestal World (supine-to-staircase climb CoM=0.85m/head=1.27m, 671 deg stair-climb pirouette, bench sitting, storm wall shelter!)
-.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_parkour_r4_policy.pt
+# 10) 3D Stepped Parkour / Bouldering Pedestal World at NAIVE_FULL (supine-to-staircase climb CoM=0.85m, staircase headstands, inverted foot-juggle catch, storm wall shelter!)
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_parkour_r8_policy.pt
+.venv/bin/python watch_hang_rl.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_parkour_r8_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/parkour_discovered_skills.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/parkour_standby_empowerment_playable.npz
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/parkour_immortal_arena_showcase.npz
