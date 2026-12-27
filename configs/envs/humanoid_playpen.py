@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import mujoco
 
-from playpen import ARENA_HALF_SIZE, WALL_HALF_THICK, WALL_HEIGHT
+from configs.envs.playpen import ARENA_HALF_SIZE, WALL_HALF_THICK, WALL_HEIGHT
 
 
 # Ordered list of actuated joints (16 DOF):

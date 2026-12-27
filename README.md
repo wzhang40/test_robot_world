@@ -1,65 +1,39 @@
-# Universal Autonomous State-Space Exploration & Capabilities Atlas
+# Universal Autonomous Capability Discovery & Closed-Loop Mastery
 
-An open-ended developmental robotics research testbed in **MuJoCo 4.2 + MJWarp (CUDA) + PyTorch**, studying how an embodied physical agent — given **no external task rewards, no privileged world coordinates, and unlabeled sensor/motor channels** — can map and master everything its body can do in its world.
-
-We decompose this problem into two complementary phases:
-- **Phase I (`universal_gpu_env.py` + `spatial_keypoint_ppo.py` / `ams_atlas.py` / `atlas_builder.py` + `compose_trajectories.py`)** — *What can a given body possibly do in a given world under realistic noise?* Uses `1,024–2,048` parallel CUDA `MJWarp` worlds on a laptop RTX 4070 to discover high-reach, upright locomotion, dynamic kicks/rearing, and multi-hop state-space graphs via either **Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO** ([spatial_keypoint_ppo.py](spatial_keypoint_ppo.py)), a **Kinodynamic `PRM` Static Markovian Error-Ball Graph with Commute `k`-Medoids Hierarchy** (`ams_atlas.py --mode kinodynamic_prm`), or a **5-layer Directed Funnel-HNSW Capabilities Atlas** (`atlas_builder.py`).
-- **Phase II (`immortal_shout.py` v6)** — *How can a single immortal blind robot approach that map in one unbroken lifetime (`0` resets)?* Uses wire-permutation-invariant recursive surprise ("shouts"), asymmetric quasimetric reachability, and imagination-trained closed-loop control.
-
-![Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO on Humanoid (0-Teleport Upright Strides, 3.16m Travel, and 0.96m Airborne High Kicks)](docs/figures/spatial_ppo_humanoid_showcase.png)
-
-![Morphology-Agnostic Random Body-Point Spatial Goal GPU-PPO on Limbless Snake (0.36m Vertical Cobra Rear & 1.75m 3D Locomotion)](docs/figures/spatial_ppo_snake_showcase.png)
-
-![8-Hour Multi-Robot Top-10 Most Important States and Verified Directed Transitions](docs/figures/campaign_8h_top10_all_robots.png)
-
-![Kinodynamic PRM Multi-Body Static-Graph Cycles, Closed-Loop Climb, and Error-Ball Spectrum](docs/figures/kprm_multibody_showcase.png)
-
-![Uniform vs. Soft Adaptive Exploration-Exploitation PRM Percolation Across 3 Morphologies](docs/figures/kprm_adaptive_vs_uniform.png)
-
-![Phase-I Closed-Loop Max-Control Tipping-Point Hubs Across Four Morphologies](docs/figures/phase1_max_control_hubs.png)
-
-![Phase-II Single-Life Four-Morphology & Multi-World Visual Discoveries](docs/figures/v6_campaign_filmstrip.png)
+An open-ended developmental robotics framework in **MuJoCo + MJWarp (CUDA) + PyTorch**: given **any robot body** and **any locally-smooth world**, automatically discover what the body can physically do — from high-empowerment Ready stances and clean isolated fundamental controls (move without rotating, rotate without moving, steering, stopping) to single-axis and combined acrobatic extremes — and distill them into a real-time **`60 FPS` closed-loop neural controller**.
 
 ---
 
-## Documentation Index
+## Project Architecture & Organization
 
-- **[docs/DESIGN_PHASE1_ATLAS.md](docs/DESIGN_PHASE1_ATLAS.md)** — Architecture, algorithms, and empirical 4-morphology benchmarks for **Phase I (Universal GPU Directed Funnel-HNSW Capabilities Atlas & "Fun" Trajectory Composer)**.
-- **[docs/RESEARCH_JOURNEY.md](docs/RESEARCH_JOURNEY.md)** — Complete scientific chronicle across all experimental generations (from PPO+Plan2Explore, METRA, Dreamer-BALD, and 1-step GPU Empowerment to 2M-step MPC, Zero-Reset Wire-Label-Free `immortal_shout.py` v6, and Phase-I GPU Funnel-HNSW Atlases).
-- **[COMMANDS.md](COMMANDS.md)** — Ready-to-run Phase-I atlas building, trajectory composition, Phase-II single-life training, and interactive 3D MuJoCo viewer (`watch.py`) commands.
+**Core Rule ([AGENTS.md](AGENTS.md)):** *We never touch the general-purpose solver when changing the robot body or world.*
 
----
-
-## Supported Bodies & Worlds (`BlindRobotEnv`)
-
-Every morphology is wrapped automatically by [blind_env.py](blind_env.py) (`inject_full_body_sensors`), equipping every collision link with full-body tactile skin sensors, a 6-axis vestibular IMU, and normalized joint proprioception (`0` GPS coordinates):
-
-| `--robot` | Morphology & World | `obs_dim` | `act_dim` |
-| :--- | :--- | ---: | ---: |
-| `humanoid_open` | 16-DOF `~1.15 m` humanoid starting flat on its back on an infinite floor ([humanoid_playpen.py](humanoid_playpen.py)) | `114` | `16` |
-| `humanoid` | 16-DOF supine humanoid inside a `3.2 m x 3.2 m` walled room with 4 interactive toys (rolling ball, sliding cube, tipping pillar, hinged spring-lever) | `114` | `16` |
-| `snake` | 8-DOF `~1.05 m` limbless 3D articulated snake (alternating lateral yaw & dorsal pitch joints, [snake_playpen.py](snake_playpen.py)) | `56` | `8` |
-| `rover` | 3-DOF differential-drive wheeled rover with 1-DOF front pusher blade inside the 4-toy walled room ([playpen.py](playpen.py)) | `42` | `3` |
+| Directory | Purpose |
+| :--- | :--- |
+| **[AGENTS.md](AGENTS.md)** | **Always-loaded Workspace Charter:** collaboration rules, strict modularity guardrails, file routing table, and pre-code / pre-run checklists. |
+| **[configs/](configs/)** | **Hardware & World Configs ONLY:** custom MJCF `.xml` bodies/worlds (`configs/robots/`), local dimensionless pain/fatigue limits (`configs/biology/`), and procedural scenes (`configs/envs/`: `humanoid_neck`, `snake`, `rover`). |
+| **[core/](core/)** | **Frozen Body- & World-Blind Engine:** CPU `fp64` (`blind_env.py`) & CUDA Graph `MJWarp` (`universal_gpu_env.py`) wrappers, dimensionless `(L, M, tau_0)` scaling & bolted principal-inertia local basis (`axes_and_biology.py`), multi-geom `Hang -> F_ext=0` equilibrium solver (`general_hang_rl_core.py`), GPU Predictive Spline / Dial-MPC planner (`hang_mpc_core.py`), empowerment analyzer (`standby_empowerment.py`), and resumable Discovery $\leftrightarrow$ Closed-Loop RL distiller (`natural_discovery_engine.py`). |
+| **[queries/](queries/)** | **Pluggable Movement Queries (`catalog.py`):** body-blind definitions of what we ask `core/` to select, isolate, or generate (Ready stances, `State A -> State B` transitions, pure translation `ω = 0`, pure rotation `v = 0`, steering, stop, and empirical extremes). |
+| **[play/](play/)** | **Real-Time `60 FPS` Viewers:** async hybrid + `0.2 ms` pure closed-loop arena ([play_immortal_arena.py](play_immortal_arena.py)), 3D playable clip/checkpoint viewer ([watch.py](watch.py)), and live hot-reload policy viewer (`play/watch_hang_rl.py`). |
+| **[docs/](docs/)** | **Living Project Memory:** [PROJECT_OUTLINE.md](docs/PROJECT_OUTLINE.md), [LESSONS_LEARNED.md](docs/LESSONS_LEARNED.md), [WORKAROUNDS_AND_MAGIC_NUMBERS.md](docs/WORKAROUNDS_AND_MAGIC_NUMBERS.md), and historical deep-dives (`docs/reports/`). |
+| **[milestones/](milestones/)** | Frozen, version-controlled `fp64`-verified policies, playable `.npz` showcases, and visual audit sheets. |
+| **`runs/`** | Local resumable training runs (`runs/humanoid_neck`, `runs/parkour`, `runs/scorpion`, `runs/snake`, etc.). |
+| **[archive/](archive/)** | Historical one-off experiments (`archive/legacy_experiments/`) and archived scratch runs (`archive/legacy_runs/`). |
 
 ---
 
-## Portable Setup (Any Linux / Cloud GPU Machine)
+## Quick-Start Commands
 
 ```bash
-# Install exact locked dependencies (Python 3.12+, MuJoCo 4.2, mujoco-warp 4.2, PyTorch CUDA)
-uv sync
+# 1. Watch the 60 FPS Interactive Immortal Arena (hands-free AUTO-DIRECTOR [0] + live keys [1..9, K=Attack, M=Policy/Hybrid, N=Noise])
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r16_policy.pt
 
-# Phase I: Build a 5-layer Directed Funnel-HNSW Capabilities Atlas on GPU (~2-4 min on laptop RTX 4070)
-.venv/bin/python atlas_builder.py --robot humanoid_open --num-envs 1024 --waves 80 --save-dir atlas_humanoid_open
-.venv/bin/python compose_trajectories.py --atlas atlas_humanoid_open/atlas.pt --mode fun --steps 6 --coarticulate
-.venv/bin/python watch.py --checkpoint atlas_humanoid_open/atlas.pt --explore
+# 2. Replay curated fp64-verified playable bundles (Attack Recovery, Combinatorial Tricks, Parkour Stairs, Custom Scorpion)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/attack_recovery_showcase.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/combinatorial_tricks_playable.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_discovered_skills.npz
 
-# Phase II: Run the zero-reset wire-label-free Recursive Event-Quasimetric Explorer (v6) on any body
-.venv/bin/python immortal_shout.py --robot humanoid_open --total-steps 200000 --save-dir checkpoints_v6_humanoid_open
-.venv/bin/python immortal_shout.py --robot snake --total-steps 60000 --save-dir checkpoints_v6_snake
-.venv/bin/python immortal_shout.py --robot rover --permute-channels --total-steps 50000 --save-dir checkpoints_v6_rover_perm
-
-# Watch & interact live in 3D (poke/push bodies with Ctrl + Right-click drag)
-.venv/bin/python watch.py --checkpoint checkpoints_v6_humanoid_open/latest.pt --explore
-.venv/bin/python watch.py --museum checkpoints_v6_snake/movements
+# 3. Run / Resume Capability Discovery + Closed-Loop RL on ANY body (stoppable anytime, resumes via --resume)
+.venv/bin/python discover.py --robot humanoid_neck --rounds 4 --resume --save-dir runs/humanoid_neck
+.venv/bin/python discover.py --robot configs/robots/scorpion_quad.xml --rounds 4 --resume --save-dir runs/scorpion
 ```

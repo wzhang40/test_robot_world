@@ -1,0 +1,38 @@
+# Lessons Learned: What Worked, What Failed, and Why
+
+A concise engineering record across all iterations of this repository so we can revisit ideas from new viewpoints without ever repeating solved mistakes.
+
+---
+
+## 1. Exploration, Optimization & Non-ML Solvers
+
+| Iteration / Idea | Outcome | Root Cause & Permanent Lesson |
+| :--- | :--- | :--- |
+| **Pure RL / "Crazy" Perturbations on Single-Point Spatial Goals (`v1–v8`)** | Reached `1.07 m` limb heights & tripod/kneeling bases (`C0 = 0.65 m`), **but never achieved confirmed calm two-foot bipedal standing**. | `12/15` (`80%`) of humanoid geoms are arm/leg limbs; pulling 1 limb high rewards wide low-CoM tripods, whereas 2-foot standing requires simultaneous multi-contact balance. Also, sharing *unverified* noisy explorer trajectories into a shared replay buffer blurred calm holds; **only share repeatable, verified successes**. |
+| **GPU Predictive Sampling / Dial-MPC (`MJPC`-style spline shooting in `MJWarp`)** | **Breakthrough (`Worked`):** Stood `humanoid_neck` up from supine and balanced a weak-neck vertical headstand (`1.33 m` toe height) in `~1 minute` with zero task-specific shaping. | Exact-physics GPU rollouts (`S = 512` splines, `K = 7` knots, `H ≈ 3.0 tau_0` horizon) with multi-sigma annealing `(0.80 -> 0.08)` solve non-convex contact transitions directly without value-function bootstrap delay. |
+| **MPPI Softmax `std` Computed *After* `-1e5` Penalty Masking** | **Bug (`Failed`):** Froze floor rollouts to `U_mean ≈ 0` whenever even `1/512` splines bumped its head. | Including `-1e5` invalid rollouts inside `R.std()` inflates `std` to `~10,000`, making `softmax((R - R_max)/(0.08 * std))` uniform (`1/S`) over zero-mean Gaussian noise. **Always compute `mean` and `std` strictly over valid (`~ever_bad`) rollouts.** |
+| **Constant Horizon Weighting (`w_h = 1`) vs. Tail-Emphasized Horizon (`w_h ~ ((h+1)/H)^2` + Terminal Bonus)** | `w_h = 1` stalled on floor get-ups; quadratic + terminal weighting **succeeded**. | Standing up or winding up requires temporary dip/tuck in early horizon steps `h < H/3`; weighting later horizon steps rewards where the trajectory *arrives and stabilizes*. |
+| **Short-Horizon (`1.0 s`) Unbounded Speed Reward (`+c * v_fwd`)** | **Failed (Falling Dives):** Robot pitched forward like a falling tree (`1.46 m/s` dive) instead of cyclic walking. | Any elevated body can trade gravitational potential $Mg\,\Delta h$ for horizontal speed $v \sim \sqrt{2g\,\Delta h}$ over `1 s`. Sustainable movement ("consecutive controlled falling") must track a **constant-velocity moving reference over multi-second (`>= 8–20 tau_0`) horizons** while maintaining viable posture height/attitude. |
+
+---
+
+## 2. State-Transition Maps, `Hang-and-Stand`, and Closed-Loop RL
+
+| Iteration / Idea | Outcome | Root Cause & Permanent Lesson |
+| :--- | :--- | :--- |
+| **`5,001`-Node (`25M`-Pair) Non-ML Transition Atlas Under Fixed 75-Min Wall-Clock Cap** | **Biased (`Failed`):** Only `6,043` of `5.1M` candidate pairs were simulated before timeout, producing an incomplete graph that distilled poorly into RL. | Never launch a job whose `O(N^2)` budget cannot finish within the clock limit without explicitly telling the user and scaling down first. **Always verify complete all-pairs graphs at small scale (`10–30` nodes, `(1L)^3`) before scaling up.** |
+| **Multi-Geom `Hang-and-Stand -> F_ext === 0` (`core/general_hang_rl_core.py`)** | **Worked Across 7 Bodies/Worlds:** Discovered `155+` strict `fp64`-verified zero-force balanced postures (bipedal stands, squats, lunges, scorpion claw-stands, snake rears). | Cosine-annealing a virtual 3D spring force cap $F_{\text{cap}}(t) \to 0$ over `2.5 s` followed by `>= 1.6–2.0 s` of strict `xfrc_applied === 0` lets the body settle onto genuine unassisted equilibria across all geoms symmetrically (`r_hand` never privileged). |
+| **Stage-1 "Hold-Only" Pretraining Before Transitions** | **Failed (Rigid Freezing):** Policy learned high-stiffness isometric co-contraction and failed to step/balance dynamically. | Training exclusively on `target == initial_pose` teaches zero-velocity joint locking. Mixing diverse initial `Hang-and-Stand` + mid-rise states with continuous target transitions + disturbance noise learns genuine active feedback balance. |
+| **Interleaved `GPU Discovery <-> Closed-Loop SE(3) GPU-PPO` (`core/natural_discovery_engine.py`)** | **Worked (`Milestone v2`):** `358` verified skills across `14/14` categories on `humanoid_neck` (`94.4%` closed-loop transition eval, `4/4` `3.8 m/s` tackle recoveries), plus unmodified transfer to `snake`, `scorpion`, `triped`, `lunar`, `slope15`, `0-g`, and `3D parkour stairs`. | Bidirectional synergy: closed-loop neural policy seeds `25%` of GPU spline candidates (`Policy -> Discovery`), while newly verified `F_ext === 0` postures, mid-rise waypoints (`35%, 68%`), and dynamic trajectories expand the RL reset distribution (`Discovery -> Policy`). |
+| **3D Solid World Obstacles (`humanoid_parkour_steps.xml`)** | Random targets initially spawned *inside* solid stone stairs (`6` holds/upd); geometric AABB pushout jumped holds **`187×` (`6 -> 1,125`/upd)** and unlocked emergent stair-climbing to `1.27 m` standing. | In non-empty worlds, sample/project spatial goals outside static `<worldbody>` solid collision volumes (`extract_world_solid_obstacles`). Also measure stand-by posture elevation **intrinsically** (`mean_g - min_g`) rather than world `z` so the robot stands tall on stairs rather than lounging flat on top of a high step. |
+
+---
+
+## 3. Generality, Biology & Software Engineering Guardrails
+
+| Anti-Pattern Encountered | Why It Hurt | Structural Fix Now in Place |
+| :--- | :--- | :--- |
+| **Rewriting a New Trainer From Scratch When Asked for Finer Basic Controls** | Threw away working discovery/RL machinery and `155+` verified postures, wasting time re-debugging fresh bugs on tasks *simpler* than headstands/spins. | Locked in `AGENTS.md`: `core/` is a frozen general engine; cleaner controls (Ready, pure translation `ω = 0`, pure rotation `v = 0`, steering, stop) are added as **queries/selectors (`queries/`)** on top of the existing engine & checkpoints. |
+| **Assuming `I_min == World +Z` or `h >= 0.20 L` or Treating Sitting as a "Bug"** | Fails immediately on a **car** (`L > height` so `I_min` points out the front bumper, normal `h ≈ 0.14 L`, cannot self-right if flipped) and mislabels a humanoid's valid sitting equilibrium as a "bug". | Bolted principal-inertia frame `(e_1, e_2, e_3)` is purely an arbitrary local labeling basis; "move without rotating" preserves whatever viable attitude `R_0` the body starts from. Mandatory *"What if the robot is a car?"* checklist in `AGENTS.md`. |
+| **Misclassifying `torso_acc` Foot-Stomp Ringing or Weak-Neck Normal Motion as Structural Head Trauma** | `humanoid_neck`'s XML accelerometer is on `torso` (`2–4 BW` leg push-offs spike `> 4.8 G` for 1 substep), and `3.2 N·m` neck muscle nodding gently to its joint limit cannot break its own neck. | Deduplicate touch sensors to 1 per link; define local fragile trauma strictly from config-specified contact force overload (`head > 0.28 BW`) + high-speed whiplash (`|qvel| * tau_0 > 1.45` into joint stop), with physical per-joint torque derating under local fatigue/impairment. |
+| **`280 ms` Synchronous GPU Lookahead Stalling the Interactive 3D Viewer (`0.28×` Real-Time)** | Running `2` refinement passes × `S = 256` on the GUI thread blocked `viewer.sync()` to `3.5 FPS`. | `AsyncHybridPlannerThread` + sub-frame `60 Hz` `viewer.sync()` (`7.7 ms` GUI frame time in Hybrid mode, `< 2 ms` in pure closed-loop Neural Policy mode). |

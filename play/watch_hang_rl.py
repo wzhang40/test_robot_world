@@ -19,8 +19,8 @@ import mujoco.viewer
 import numpy as np
 import torch
 
-from blind_env import BlindRobotEnv
-from general_hang_rl_core import (
+from core.blind_env import BlindRobotEnv
+from core.general_hang_rl_core import (
     SE3MultiGeomActorCritic,
     V_BODY_CALM_STRICT,
     V_CALM_STRICT,
@@ -30,8 +30,8 @@ from general_hang_rl_core import (
     point_clear_of_world_geoms,
     sync_cpu_state,
 )
-from spatial_keypoint_ppo import _add_3d_target_markers, introspect_morphology
-from universal_gpu_env import UniversalMjWarpEnv
+from core.kinematics import _add_3d_target_markers, introspect_morphology
+from core.universal_gpu_env import UniversalMjWarpEnv
 
 
 def compute_viewer_posture_probs(hold_pool: list[dict], model: mujoco.MjModel, phys_gids: list[int], root_bid: int, L_span: float) -> np.ndarray:

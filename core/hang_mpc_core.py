@@ -28,18 +28,18 @@ import torch
 import torch.nn.functional as F
 import warp as wp
 
-from atlas_5k_core import (
+from core.blind_env import BlindRobotEnv
+from core.kinematics import (
     all_geom_centers_world_cpu,
     all_geom_centers_world_gpu,
+    introspect_morphology,
     make_spline_basis,
     measure_body_scale,
     resolve_5_body_parts,
     sanity_bad_mask_gpu,
+    shift_spline_knots_batch,
 )
-from blind_env import BlindRobotEnv
-from non_ml_atlas_core import shift_spline_knots_batch
-from spatial_keypoint_ppo import introspect_morphology
-from universal_gpu_env import UniversalMjWarpEnv
+from core.universal_gpu_env import UniversalMjWarpEnv
 
 
 @wp.kernel

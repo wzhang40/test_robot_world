@@ -41,9 +41,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 import warp as wp
 
-from atlas_5k_core import make_spline_basis, measure_body_scale
-from blind_env import BlindRobotEnv
-from general_hang_rl_core import (
+from core.blind_env import BlindRobotEnv
+from core.general_hang_rl_core import (
     MultiGeomVirtualHangerGpuStepper,
     SE3MultiGeomActorCritic,
     V_BODY_CALM_STRICT,
@@ -63,10 +62,14 @@ from general_hang_rl_core import (
     sync_cpu_state,
     verify_multi_geom_hanger_parity,
 )
-from hang_mpc_core import fast_plan_step_unassisted
-from non_ml_atlas_core import shift_spline_knots_batch
-from spatial_keypoint_ppo import introspect_morphology
-from universal_gpu_env import UniversalMjWarpEnv
+from core.hang_mpc_core import fast_plan_step_unassisted
+from core.kinematics import (
+    introspect_morphology,
+    make_spline_basis,
+    measure_body_scale,
+    shift_spline_knots_batch,
+)
+from core.universal_gpu_env import UniversalMjWarpEnv
 
 
 def atomic_torch_save(obj: Any, path: Path) -> None:
@@ -1211,7 +1214,7 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=6, help="Number of interleaved Discovery + RL rounds to run in this invocation")
     ap.add_argument("--ppo-updates-per-round", type=int, default=35)
     ap.add_argument("--num-envs", type=int, default=8192)
-    ap.add_argument("--save-dir", type=str, default="checkpoints_natural_discovery")
+    ap.add_argument("--save-dir", type=str, default="runs/humanoid_neck")
     ap.add_argument("--resume", action="store_true", help="Resume seamlessly from `<save_dir>/checkpoint_resume.pt` if present")
     ap.add_argument("--bootstrap-existing", action="store_true", help="Optionally seed initial posture bank with any verified holds already on disk")
     ap.add_argument("--pain-weight", type=float, default=0.0, help="Optional universal biological pain penalty weight during closed-loop RL")
@@ -1962,7 +1965,7 @@ def main() -> None:
 
         # 2b) Combinatorial Multi-Axis & Dynamic Interaction Wave (`StandingPirouette`, `Flip`, `Strike`, `Catch`, `ExoticFreeze`)
         if int(args.combinatorial_waves_per_round) > 0:
-            from discover_combinatorial_and_empowerment import (
+            from core.discovery_combinatorial import (
                 build_archive_local_feats_and_probes,
                 run_combinatorial_extreme_wave,
             )

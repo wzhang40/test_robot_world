@@ -4,12 +4,11 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Large training checkpoints, replay buffers, and transient logs
+# Active & archived local training checkpoints / replay buffers / transient logs
+runs/
+archive/legacy_runs/
 checkpoints*/
 atlas_*/
-bench_unmodified_solvers_smoke/
-test_11node_rhand/
-zero_force_bank_1L/
 MUJOCO_LOG.TXT
 *.pt
 *.pth
@@ -21,7 +20,7 @@ MUJOCO_LOG.TXT
 !milestones/
 !milestones/**
 
-# Editor / OS / R artifacts
+# Editor / OS artifacts
 .Rhistory
 .DS_Store
 *.swp

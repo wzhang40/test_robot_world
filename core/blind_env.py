@@ -23,9 +23,9 @@ from gymnasium import spaces
 import mujoco
 import numpy as np
 
-from humanoid_playpen import build_humanoid_playpen_spec
-from playpen import build_playpen_spec
-from snake_playpen import build_snake_playpen_spec
+from configs.envs.humanoid_playpen import build_humanoid_playpen_spec
+from configs.envs.playpen import build_playpen_spec
+from configs.envs.snake_playpen import build_snake_playpen_spec
 
 
 def _geom_local_aabb(geom: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -224,9 +224,16 @@ class BlindRobotEnv(gym.Env):
             spec = build_snake_playpen_spec(include_walls=False)
             root_name = "snake_head"
         elif Path(str(robot)).is_file() or str(robot).endswith(".xml"):
-            xml_path = Path(str(robot))
-            if not xml_path.is_file():
-                raise FileNotFoundError(f"Custom robot XML file not found: {xml_path}")
+            raw_p = Path(str(robot))
+            repo_root = Path(__file__).resolve().parent.parent
+            candidates = [
+                raw_p,
+                repo_root / raw_p,
+                repo_root / "configs" / "robots" / raw_p.name,
+            ]
+            xml_path = next((c for c in candidates if c.is_file()), None)
+            if xml_path is None:
+                raise FileNotFoundError(f"Custom robot XML file not found: {robot} (checked configs/robots/)")
             spec = mujoco.MjSpec.from_file(str(xml_path))
             # Auto-name any unnamed bodies, geoms, joints, or actuators so arbitrary third-party MJCFs work out of the box!
             bi_cnt, gi_cnt, ji_cnt = [0], [0], [0]

@@ -38,18 +38,17 @@ from PIL import Image
 import torch
 import warp as wp
 
-from atlas_5k_core import make_spline_basis, measure_body_scale
-from blind_env import BlindRobotEnv
-from general_hang_rl_core import (
+from core.blind_env import BlindRobotEnv
+from core.general_hang_rl_core import (
     extract_phys_geoms,
     infer_coord_free_workspace_frame,
     log,
     save_playable_bundle_atomic,
     sync_cpu_state,
 )
-from natural_discovery_engine import render_clip_filmstrip_row
-from spatial_keypoint_ppo import introspect_morphology
-from universal_gpu_env import UniversalMjWarpEnv
+from core.kinematics import introspect_morphology, make_spline_basis, measure_body_scale
+from core.natural_discovery_engine import render_clip_filmstrip_row
+from core.universal_gpu_env import UniversalMjWarpEnv
 
 
 @torch.no_grad()
@@ -83,7 +82,7 @@ def run_intrinsic_empowerment_analysis(save_dir: Path) -> dict[str, Any]:
 
     if len(stat_p) > 80:
         # Select 80 maximally diverse postures across the entire bank (including latest elevated stands/freezes!)
-        from natural_discovery_engine import compute_posture_diversity_weights
+        from core.natural_discovery_engine import compute_posture_diversity_weights
         w_div = compute_posture_diversity_weights(stat_p, cpu_env.model, phys_gids, gpu_env._root_body_id, L)
         top_idx = np.argsort(-w_div)[:80]
         stat_p = [stat_p[int(ii)] for ii in sorted(top_idx)]

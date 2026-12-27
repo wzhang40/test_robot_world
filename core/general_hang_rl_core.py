@@ -32,11 +32,14 @@ import torch.nn as nn
 import torch.nn.functional as F
 import warp as wp
 
-from atlas_5k_core import make_spline_basis, measure_body_scale
-from blind_env import BlindRobotEnv
-from non_ml_atlas_core import shift_spline_knots_batch
-from spatial_keypoint_ppo import introspect_morphology
-from universal_gpu_env import UniversalMjWarpEnv
+from core.blind_env import BlindRobotEnv
+from core.kinematics import (
+    introspect_morphology,
+    make_spline_basis,
+    measure_body_scale,
+    shift_spline_knots_batch,
+)
+from core.universal_gpu_env import UniversalMjWarpEnv
 
 
 def log(msg: str) -> None:

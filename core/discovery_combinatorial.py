@@ -38,9 +38,8 @@ import torch
 import torch.nn.functional as F
 import warp as wp
 
-from atlas_5k_core import make_spline_basis, measure_body_scale
-from blind_env import BlindRobotEnv
-from general_hang_rl_core import (
+from core.blind_env import BlindRobotEnv
+from core.general_hang_rl_core import (
     SE3MultiGeomActorCritic,
     V_BODY_CALM_STRICT,
     V_CALM_STRICT,
@@ -51,16 +50,20 @@ from general_hang_rl_core import (
     save_playable_bundle_atomic,
     sync_cpu_state,
 )
-from hang_mpc_core import fast_plan_step_unassisted
-from natural_discovery_engine import (
+from core.hang_mpc_core import fast_plan_step_unassisted
+from core.kinematics import (
+    introspect_morphology,
+    make_spline_basis,
+    measure_body_scale,
+    shift_spline_knots_batch,
+)
+from core.natural_discovery_engine import (
     atomic_torch_save,
     compute_posture_diversity_weights,
     render_clip_filmstrip_row,
     verify_physical_trajectory_cpu,
 )
-from non_ml_atlas_core import shift_spline_knots_batch
-from spatial_keypoint_ppo import introspect_morphology
-from universal_gpu_env import UniversalMjWarpEnv
+from core.universal_gpu_env import UniversalMjWarpEnv
 
 
 COMB_PIROUETTE = 0

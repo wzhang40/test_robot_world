@@ -1,0 +1,54 @@
+{
+  "description": "Body-specific biological structural & metabolic limits for humanoid_neck (all thresholds dimensionless in body-weight F0=M*g and time-scale tau0=sqrt(L/g) units so scaling from ant to elephant stays exact).",
+  "endurance_effort_ratio": 0.30,
+  "fatigue_exhaust_tau0": 8.5,
+  "fatigue_recover_tau0": 12.0,
+  "max_fatigue_torque_derate": 0.70,
+  "max_pain_torque_derate": 0.85,
+  "impairment_pain_threshold": 0.45,
+  "critical_injury_head_pain": 2.20,
+  "critical_injury_total_pain": 4.50,
+  "default_part_contact": {
+    "safe_force_bw": 2.40,
+    "fragility_mult": 1.0
+  },
+  "part_contact_limits_bw": {
+    "head": {
+      "safe_force_bw": 0.28,
+      "fragility_mult": 4.5,
+      "note": "Head/cranium supported by weak neck: resting head while supine (~0.07-0.20 BW) is pain-free, whereas skull headstands (1.0 BW) or head-slam falls (>0.5 BW) cause severe pain & injury."
+    },
+    "torso": {
+      "safe_force_bw": 2.20,
+      "fragility_mult": 1.0
+    },
+    "pelvis": {
+      "safe_force_bw": 2.00,
+      "fragility_mult": 1.0
+    },
+    "l_hand": {
+      "safe_force_bw": 1.60,
+      "fragility_mult": 1.0
+    },
+    "r_hand": {
+      "safe_force_bw": 1.60,
+      "fragility_mult": 1.0
+    },
+    "l_foot": {
+      "safe_force_bw": 3.80,
+      "fragility_mult": 1.0
+    },
+    "r_foot": {
+      "safe_force_bw": 3.80,
+      "fragility_mult": 1.0
+    }
+  },
+  "joint_fragility_overrides": {
+    "neck_pitch": {
+      "fragility_mult": 5.5
+    },
+    "neck_roll": {
+      "fragility_mult": 5.5
+    }
+  }
+}

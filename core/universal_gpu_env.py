@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import warp as wp
 
-from blind_env import BlindRobotEnv
+from core.blind_env import BlindRobotEnv
 
 
 def _quat_rotate_inv(q: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
