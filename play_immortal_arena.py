@@ -139,7 +139,7 @@ class LiveImmortalHybridController:
         L_span: float,
         pos_tol: float,
         dt: float,
-        H: int = 24,
+        H: int = 28,
         K: int = 7,
     ) -> None:
         self.policy = policy
@@ -168,6 +168,7 @@ class LiveImmortalHybridController:
 
         self.n0_t = torch.as_tensor(ws_frame["n0"], dtype=torch.float32, device=self.dev)
         self.orig_t = torch.as_tensor(ws_frame["origin"], dtype=torch.float32, device=self.dev)
+        self.has_surf = bool(ws_frame.get("has_surface", True))
         self.geom_xpos_gpu = wp.to_torch(gpu_env.mjw_data.geom_xpos)
         self.xfrc_gpu = wp.to_torch(gpu_env.mjw_data.xfrc_applied)
         self.g_eff = max(float(np.linalg.norm(gpu_env.model.opt.gravity)), 9.81)
@@ -235,10 +236,16 @@ class LiveImmortalHybridController:
             fast_plan_step_unassisted(self.gpu_env, u_pad)
         pol_knots = torch.stack(p_acts, dim=0)[self.knot_idx, :]  # (K, A)
 
-        # Use 2 passes (`0.62, 0.16`) during dynamic rise/jump/recovery so the immortal robot physically kips/stands up from the floor!
-        cur_com_np = float(np.dot(np.mean(cpu_env.data.geom_xpos[self.phys_gids_gpu.cpu().numpy()], axis=0) - self.ws_frame["origin"], self.ws_frame["n0"]))
-        need_deep_search = (skill_id in (5, 6, 7, 8)) or (skill_id == 1 and cur_com_np < 0.36 * self.L)
-        pass_sigmas = (0.64, 0.16) if need_deep_search else (0.36,)
+        # Use 2 passes (`0.68, 0.20`) during dynamic rise/jump/recovery so the immortal robot physically kips/stands up from ANY knockdown!
+        cur_com_np = float(np.dot((cpu_env.data.xpos[self.r_bids_gpu.cpu().numpy()] * self.masses_gpu.cpu().numpy()[0]).sum(axis=0) - self.ws_frame["origin"], self.ws_frame["n0"]))
+        cur_g_now = cpu_env.data.geom_xpos[self.phys_gids_gpu.cpu().numpy()].astype(np.float32)
+        cur_vbody_np = float(np.sqrt(np.mean(np.sum(((cur_g_now - prev_g_cpu) / self.dt) ** 2, axis=-1))))
+        sb_com_h = float(task_state.get("sb_com_h", 0.48 * self.L))
+        sb_rel_h = float(task_state.get("sb_rel_h", 0.80 * self.L))
+        knocked_down = (skill_id == 1 and cur_com_np < 0.84 * sb_com_h)
+        stalled_low = knocked_down and (cur_vbody_np < 0.32)
+        need_deep_search = (skill_id in (5, 6, 7, 8)) or knocked_down
+        pass_sigmas = (0.88, 0.24) if stalled_low else ((0.68, 0.20) if need_deep_search else (0.36,))
 
         for p_idx, sig_b in enumerate(pass_sigmas):
             self.gpu_env.branch_from_snapshots(self.ids_all, q_c, v_c, a_c)
@@ -246,6 +253,11 @@ class LiveImmortalHybridController:
             if p_idx == 0:
                 n_pol_seed = self.S // 4
                 base_u[1 : 1 + n_pol_seed] = pol_knots.unsqueeze(0)
+                if stalled_low:
+                    base_u[1 + n_pol_seed : 1 + 3 * n_pol_seed] = 0.0
+                elif knocked_down:
+                    # Reserve 25% zero-centered exploration splines so recovery never stalls in a kneeling/bridge local minimum
+                    base_u[1 + n_pol_seed : 1 + 2 * n_pol_seed] = 0.0
             sig_vec = torch.full((self.S, 1, 1), sig_b, device=self.dev)
             if len(pass_sigmas) == 1:
                 sig_vec[self.S // 2 :] = 0.12
@@ -314,14 +326,25 @@ class LiveImmortalHybridController:
                 part_elev = torch.sum((part_p - self.orig_t) * self.n0_t, dim=-1)
                 w_h = ((h + 1) / float(self.H)) ** 2
 
-                if skill_id == 1:  # STANDBY_READY (recovers from floor to tall stand & stabilizes!)
-                    in_c = ((d_pt <= 1.2 * self.pos_tol) & (v_body <= 1.2 * V_BODY_CALM_STRICT)).float()
+                if skill_id == 1:  # STANDBY_READY (SE(2)-invariant recovery from any tackle/knockdown back to tall Stand-By!)
+                    anch_h = (com_now - com_elev.unsqueeze(-1) * self.n0_t) if self.has_surf else com_now
+                    tgt_sb_h = anch_h + sb_rel_h * self.n0_t
+                    d_sb = torch.linalg.norm(part_p - tgt_sb_h, dim=-1)
+                    near_sb = ((com_elev >= 0.80 * sb_com_h) & (d_sb <= 2.4 * self.pos_tol)).float()
+                    in_c = ((d_sb <= 1.25 * self.pos_tol) & (v_body <= 1.25 * V_BODY_CALM_STRICT) & (com_elev >= 0.82 * sb_com_h)).float()
                     j_err = 0.0
                     if q_standby_t is not None and self.gpu_env.nq > 7:
                         j_err = torch.mean((self.gpu_env.qpos[:, 7:] - q_standby_t[7:].unsqueeze(0)) ** 2, dim=-1)
-                    sr = w_h * (-2.2 * d_pt + 3.4 * com_elev) - 0.6 * j_err + 2.8 * in_c - 0.25 * v_body - 0.014 * du_sq
+                    # Only damp velocity & match Stand-By joint angles ONCE upright (`near_sb`), leaving 100% freedom to tuck/roll/kip up!
+                    sr = (
+                        w_h * (4.2 * com_elev + 2.4 * part_elev - 2.6 * d_sb)
+                        + 3.2 * in_c
+                        - (0.04 + 0.28 * near_sb) * v_body
+                        - 0.45 * near_sb * j_err
+                        - 0.014 * du_sq
+                    )
                     if h == self.H - 1:
-                        sr = sr + 6.0 * com_elev - 4.0 * d_pt - 0.35 * v_body
+                        sr = sr + 7.5 * com_elev + 4.0 * part_elev - 4.5 * d_sb - 0.38 * near_sb * v_body
                 elif skill_id == 2:  # REACH_AND_HOLD
                     in_c = ((d_pt <= self.pos_tol) & (part_spd <= V_CALM_STRICT) & (v_body <= V_BODY_CALM_STRICT)).float()
                     sr = w_h * (-2.6 * d_pt) + 1.2 * torch.exp(-d_pt / self.pos_tol) + 3.0 * in_c + 1.4 * com_elev - 0.25 * v_body * (d_pt <= 2.0 * self.pos_tol).float() - 0.012 * du_sq
@@ -520,6 +543,7 @@ def main() -> None:
     ap.add_argument("--record-npz", type=str, default=None, help="Optional headless continuous recording output .npz path")
     ap.add_argument("--record-png", type=str, default=None, help="Optional visual filmstrip PNG output path for headless verification")
     ap.add_argument("--record-ticks", type=int, default=800, help="Number of continuous zero-reset ticks to record in headless mode")
+    ap.add_argument("--attack-demo", action="store_true", help="Test escalating Newtonian impact/tackle attacks during Stand-By balance (0 resets)")
     args = ap.parse_args()
 
     ck_path = Path(args.checkpoint)
@@ -589,9 +613,24 @@ def main() -> None:
     ui_state = {
         "auto_director": True,
         "requested_skill": None,
+        "trigger_attack_mps": 0.0,
         "use_hybrid": (args.control == "hybrid"),
         "motor_noise": float(args.motor_noise),
     }
+
+    def apply_newtonian_impact_attack(dv_mps: float) -> str:
+        """Apply an instantaneous Newtonian impact velocity impulse `dv_mps` (`xfrc_applied === 0` preserved at all substeps)."""
+        ang = float(rng.uniform(0, 2 * math.pi))
+        d_lat = math.cos(ang) * ws_frame["t1"] + math.sin(ang) * ws_frame["t2"]
+        if gpu_env._has_freejoint:
+            r_dadr = gpu_env._root_dof_adr
+            cpu_env.data.qvel[r_dadr : r_dadr + 3] += dv_mps * d_lat
+            cpu_env.data.qvel[r_dadr + 3 : r_dadr + 6] += rng.normal(scale=0.55 * dv_mps, size=3)
+        else:
+            cpu_env.data.qvel[:] += rng.normal(scale=0.8 * dv_mps, size=cpu_env.model.nv)
+        mujoco.mj_forward(cpu_env.model, cpu_env.data)
+        controller.cached_u_next = None
+        return f"dv={dv_mps:.1f}m/s angle={math.degrees(ang):.0f}deg"
 
     def on_key(keycode: int) -> None:
         ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
@@ -603,6 +642,8 @@ def main() -> None:
             ui_state["auto_director"] = False
             ui_state["requested_skill"] = sk_i
             log(f"[KEY {ch}] Triggered live skill: {SKILL_NAMES[sk_i]}")
+        elif ch == "K":
+            ui_state["trigger_attack_mps"] = 2.5
         elif ch == "M":
             ui_state["use_hybrid"] = not ui_state["use_hybrid"]
             log(f"[KEY M] Control mode -> {'HYBRID (SE3 Policy + Live 25Hz GPU Lookahead)' if ui_state['use_hybrid'] else 'PURE NEURAL POLICY (0.2ms Reflex)'}")
@@ -636,11 +677,19 @@ def main() -> None:
         if sk_id == 1 and standby is not None:
             gl = int(standby["g_local"])
             sb_rel_h = float(np.dot(standby["target_xyz"] - ws_frame["origin"], n0))
-            p_sb = (ground_anchor + sb_rel_h * n0).astype(np.float32)
+            sb_com_h = float(standby.get("body_elev_m", 0.48 * L))
+
+            def _sb_fn(_t: float) -> tuple[np.ndarray, np.ndarray]:
+                c_cur = np.sum(cpu_env.data.xpos[r_bids] * masses[:, None], axis=0)
+                anch = (c_cur - np.dot(c_cur - ws_frame["origin"], n0) * n0) if has_surf else c_cur
+                return (anch + sb_rel_h * n0).astype(np.float32), np.zeros(3, dtype=np.float32)
+
+            p_sb0, _ = _sb_fn(0.0)
             return {
-                "skill_id": 1, "g_local": gl, "dur_ticks": 70, "skill_time_s": 0.0,
-                "target_xyz": p_sb, "q_standby": standby["q_hold"],
-                "eval_target_fn": lambda _t, p=p_sb: (p, np.zeros(3, dtype=np.float32)),
+                "skill_id": 1, "g_local": gl, "dur_ticks": 75, "skill_time_s": 0.0,
+                "target_xyz": p_sb0, "q_standby": standby["q_hold"],
+                "sb_rel_h": sb_rel_h, "sb_com_h": sb_com_h,
+                "eval_target_fn": _sb_fn,
             }
         if sk_id == 2:
             u1, u2 = rng.uniform(-0.36 * L, 0.36 * L, size=2)
@@ -739,9 +788,12 @@ def main() -> None:
     # ==================================================================
     if args.record_npz is not None or args.record_png is not None:
         total_rec_ticks = int(args.record_ticks)
-        demo_sequence = [1, 3, 4, 5, 6, 7, 8, 9, 1]
+        attack_schedule_mps = [1.6, 2.4, 3.2, 3.8]
+        demo_sequence = [1, 1, 1, 1] if args.attack_demo else [1, 3, 4, 5, 6, 7, 8, 9, 1]
         seq_ptr = 0
         task = build_skill_task(demo_sequence[0])
+        if args.attack_demo:
+            task["dur_ticks"] = max(75, total_rec_ticks // 4)
         prev_g = cpu_env.data.geom_xpos[phys_gids].astype(np.float32).copy()
 
         q_all, pt_all, tgt_all = [], [], []
@@ -749,6 +801,8 @@ def main() -> None:
         seg_q, seg_tgt = [], None
         tick_in_skill = 0
         best_metric_str = ""
+        cur_atk_desc = ""
+        min_com_after_atk = 999.0
         peak_strike_mps = 0.0
         min_catch_cm = 999.0
         mean_chase_errs: list[float] = []
@@ -756,6 +810,11 @@ def main() -> None:
         rbounds = np.array([float(cpu_env.model.geom_rbound[g]) for g in phys_gids])
 
         for t_global in range(total_rec_ticks):
+            if args.attack_demo and tick_in_skill == 6:
+                dv_a = attack_schedule_mps[seq_ptr % len(attack_schedule_mps)]
+                cur_atk_desc = apply_newtonian_impact_attack(dv_a)
+                min_com_after_atk = 999.0
+                log(f"    [ATTACK #{seq_ptr+1} HIT!] {cur_atk_desc}")
             sk_id = int(task["skill_id"])
             task["skill_time_s"] = tick_in_skill * dt
             task["in_arrest"] = (tick_in_skill >= int(0.68 * task["dur_ticks"]))
@@ -796,8 +855,12 @@ def main() -> None:
                     max_jump_clear_cm = max(max_jump_clear_cm, cl)
                 best_metric_str = f"airClear={max_jump_clear_cm:.1f}cm"
             else:
-                com_h = float(np.dot(np.mean(g_aft, axis=0) - ws_frame["origin"], ws_frame["n0"]))
-                best_metric_str = f"bodyElev={com_h:.2f}m dist={d_now*100:.1f}cm"
+                com_h = float(np.dot(np.sum(cpu_env.data.xpos[r_bids] * masses[:, None], axis=0) - ws_frame["origin"], ws_frame["n0"]))
+                if args.attack_demo and tick_in_skill >= 6:
+                    min_com_after_atk = min(min_com_after_atk, com_h)
+                    best_metric_str = f"ATTACK({cur_atk_desc}) -> minCoM={min_com_after_atk:.2f}m endCoM={com_h:.2f}m dist={d_now*100:.1f}cm"
+                else:
+                    best_metric_str = f"bodyElev={com_h:.2f}m dist={d_now*100:.1f}cm"
 
             q_all.append(cpu_env.data.qpos.astype(np.float32).copy())
             pt_all.append(g_aft[gl].copy())
@@ -816,6 +879,8 @@ def main() -> None:
                 })
                 seq_ptr = (seq_ptr + 1) % len(demo_sequence)
                 task = build_skill_task(demo_sequence[seq_ptr])
+                if args.attack_demo:
+                    task["dur_ticks"] = max(75, total_rec_ticks // 4)
                 controller.cached_u_next = None
                 seg_q = []
                 tick_in_skill = 0
@@ -869,7 +934,7 @@ def main() -> None:
         f"  Zero teleports/resets, strict xfrc_applied === 0, Ctrl+Right-Drag to push/attack!\n"
         f"  Keys: [0] Auto-Director | [1] Stand-By | [2] Reach | [3] Chase | [4] Catch Ball\n"
         f"        [5] Martial Strike | [6] Jump | [7] Tall/Invert Stand | [8] Spin | [9] Sprint\n"
-        f"        [M] Toggle Hybrid/Pure-Policy | [N] Cycle Noise\n",
+        f"        [K] Shove/Tackle Attack! | [M] Toggle Hybrid/Pure-Policy | [N] Cycle Noise\n",
         flush=True,
     )
 
@@ -900,6 +965,11 @@ def main() -> None:
                         log(f"[HOT-RELOAD] Loaded updated policy ({nck.get('steps', 0)/1e6:.1f}M steps)")
                 except Exception:
                     pass
+
+            if ui_state["trigger_attack_mps"] > 0.0:
+                desc_a = apply_newtonian_impact_attack(float(ui_state["trigger_attack_mps"]))
+                ui_state["trigger_attack_mps"] = 0.0
+                log(f"[KEY K ATTACK!] Delivered Newtonian impact tackle ({desc_a})!")
 
             if ui_state["requested_skill"] is not None:
                 sk_req = int(ui_state["requested_skill"])
@@ -945,7 +1015,7 @@ def main() -> None:
                 hold_streak = 0
 
             com = np.sum(cpu_env.data.xpos[r_bids] * masses[:, None], axis=0)
-            viewer.cam.lookat[:] = [float(com[0]), float(com[1]), max(0.25, float(com[2]) * 0.75)]
+            viewer.cam.lookat[:] = [float(com[0]), float(com[1]), float(com[2]) + 0.06]
             add_arena_markers(viewer, sk_id, g_aft[gl], p_now, v_now_tgt, hit_flash)
             viewer.sync()
 

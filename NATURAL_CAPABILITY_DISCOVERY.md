@@ -24,11 +24,14 @@ Given an **arbitrary robot body** (any MuJoCo `.xml` kinematic tree, actuator la
 ### A. Immortal Live Playable Arena (`0` Resets/Teleports, `xfrc_applied === 0`)
 Spawns an **immortal robot** on `fp64` CPU MuJoCo that continuously performs Stand-By balancing, random 3D reaching, 3D orbit chasing, incoming ballistic projectile catching, martial-arts pad striking, jumps, spins, sprints, and self-righting recovery indefinitely — hands-free via `AUTO-DIRECTOR` (`[0]`) or interactively via keyboard keys `[1..9]`, `[M]` (`HYBRID` neural-seeded GPU lookahead vs. pure `0.2 ms` `POLICY`), and `[N]` (live disturbance noise toggle):
 ```bash
-# Live interactive 3D Immortal Arena (hands-free AUTO-DIRECTOR by default + keyboard [0..9, M, N])
-.venv/bin/python play_immortal_arena.py --checkpoint checkpoints_natural_discovery/latest.pt
+# Live interactive 3D Immortal Arena (hands-free AUTO-DIRECTOR by default + keyboard [0..9, K=Attack, M, N])
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_neck_r16_policy.pt
 
 # Replay the recorded 25-second continuous zero-reset Immortal Arena showcase (4 mm ballistic catch + airborne headspring recovery to 0.65 m 2-foot stand!)
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/immortal_arena_showcase.npz
+
+# Replay the 4-wave escalating Newtonian Tackle / Attack-Recovery showcase (1.6 -> 2.4 -> 3.2 -> 3.8 m/s impacts, slammed to z=0.12m -> 4/4 full upright 2-foot recoveries!)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/attack_recovery_showcase.npz
 ```
 
 ### B. Watch the Pure Closed-Loop Neural Policy Live (`0.2 ms`, `xfrc_applied === 0`)
@@ -52,9 +55,9 @@ Spawns uniformly at random across discovered balanced postures (`Hang-and-Stand`
 # 2) Natural Stand-By / Empowerment posture hierarchy (Calm 2-foot Ready -> Noisy 3-point Sprinter Crouch -> Storm 4/5-point Braced)
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/standby_empowerment_playable.npz
 
-# 3) All 142 Round-8 humanoid_neck discovered capabilities & closed-loop evaluation clips
-.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r8_discovered_skills.npz
-.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r8_live_policy.npz
+# 3) All 358 Round-16 humanoid_neck discovered capabilities (14/14 categories) & closed-loop evaluation clips (41/75 = 54.7% elev 3.0s balance)
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r16_discovered_skills.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/humanoid_r16_live_policy.npz
 
 # 4) Custom arbitrary MJCF body (custom_robots/scorpion_quad.xml: 1.19 m front-claw vertical handstands!)
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/scorpion_discovered_skills.npz
@@ -142,7 +145,8 @@ Runs 100% unassisted GPU Dial-MPC (`fast_plan_step_unassisted`, `xfrc_applied ==
 | **12 (Unified 14-Cat + P/F/N)** | `296.9M` | `260` | `121 (53)` | `NAIVE_FULL` | `1,147–1,627` | `85/121 (24/53)` | **`1.37 cm` (`EvalHold 13/18 = 72.2%`)** | `72.2%` full-cube closed-loop calm-hold solve rate (`1.37 cm` medErr, `47.5%` EMA), `1239°` spin (`0.13 m/s` arrest), `1102°` upright pirouette, `1.0 cm` catch |
 | **13 (All 14/14 Cats + P/F/N)** | `324.4M` | `286` | `130 (59)` | `NAIVE_FULL` | `1,217–1,682` | `92/130 (29/59 = 49.2%)` | `1.77 cm` (`49.9%` EMA, `EvalHold 10/18`) | All `14/14` categories populated (`con = 1` `ExoticFreeze`), `1306°` (`3.63` rev) upright standing pirouette (`endCoM 0.64 m`), `5.44 m` / `1122°` `FastSpinVault`, `torso -> 0.83 m` standing walk-and-hold |
 | **14 (300+ Skills + P/F/N)** | `351.9M` | `312` | `140 (64)` | `NAIVE_FULL` | `1,214–1,691` | `99/140 (30/64)` | `2.84 cm` (`mean_r +7.30`, `calm 26.2%`) | Surpassed `300` verified `F_ext = 0` skills (`312` total, `0` solver warnings), `30` standing/headstand postures held `3.0 s` (`6×` R7), `1447°` `HighPirouette`, `5.16 m` `UprightStride` |
-| **15 (100+ 3s Holds + P/F/N)** | **`379.5M`** | **`341`** | **`151 (73)`** | **`NAIVE_FULL`** | **`1,192–1,805`** | **`106/151 (35/73)`** | **`2.38 cm` (`EvalHold 10/18`, `mean_r +7.48`)** | **`106` postures (`35` standing/headstands = `7×` R7) held `3.0 s` by single `0.2 ms` NN (`calm 27.0%`), `63.1 cm` jump → `0.63 m` upright stand, `5.63 m` `UprightStride`** |
+| **15 (100+ 3s Holds + P/F/N)** | `379.5M` | `341` | `151 (73)` | `NAIVE_FULL` | `1,192–1,805` | `106/151 (35/73)` | `2.38 cm` (`EvalHold 10/18`, `mean_r +7.48`) | `106` postures (`35` standing/headstands = `7×` R7) held `3.0 s` by single `0.2 ms` NN (`calm 27.0%`), `63.1 cm` jump → `0.63 m` upright stand, `5.63 m` `UprightStride` |
+| **16 (400M+ & >54% Elev Surv)** | **`407.0M`** | **`358`** | **`155 (75)`** | **`NAIVE_FULL`** | **`1,288–1,853`** | **`113/155 (41/75 = 54.7%)`** | **`3.95 cm` (`calm 28.1%`, `mean_r +7.61`)** | **Over `54.7%` (`41/75`, `8.2×` R7) of all standing & inverted postures held `3.0 s` by single `0.2 ms` NN; `806°` `46.4 cm` flip → `0.46 m` upright landing; `55.8 cm` jump → `0.64 m` 2-foot stand** |
 
 ---
 
@@ -184,6 +188,10 @@ Combining extreme axes simultaneously (`High + Spin`, `Upright + Spin`, `Air + F
 - Operates an **immortal robot (`0` resets/teleports, `xfrc_applied === 0` forever on `fp64` CPU)** using body-agnostic distal-extremity selection (`geoms farthest from root_body`).
 - In `HYBRID` mode, the closed-loop `SE(3)` neural policy rolls out inside `25%` of an `S = 256, H = 24` GPU lookahead every 2 ticks (`>2×` real-time on RTX 5060 Ti); pressing `[M]` switches live to pure `0.2 ms` `POLICY` reflex.
 - Verified in a continuous 25-second zero-reset showcase ([visual_immortal_arena.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_immortal_arena.png)): stands in 2-foot `STANDBY_READY` (`2.7 cm`) $\to$ `CHASE_ORBIT` $\to$ intercepts incoming ballistic projectile in mid-air at **`0.4 cm` (`4 mm`)** with `l_hand` (`CATCH_BALLISTIC`) $\to$ kicks high `STRIKE_PAD` (`5.2 cm`) $\to$ recovers from the ground via an **airborne headspring (`airClear = 13.5 cm`) straight back onto two feet (`bodyElev = 0.65 m`)** and stands upright for `3.36 s` before `LIVE_SPIN_TRICK` and `LIVE_SPRINT`!
+- **External Tackle / Knockdown Attack Recovery (`[K]` Key & `--attack-demo`, [visual_attack_recovery.png](file:///home/b/Desktop/project/test_robot_world/milestones/natural_capability_discovery_v2/visual_attack_recovery.png)):**
+  - Delivers instantaneous Newtonian momentum impulses ($\Delta v \in \{1.6, 2.4, 3.2, 3.8\}\text{ m/s}$, up to `13.7 km/h` + random 3D angular spin, keeping `xfrc_applied === 0` at every substep) from random `360°` directions while standing in `0.65 m` two-foot Stand-By.
+  - Visual inspection uncovered two coordinate-free physical requirements for reliable knockdown recovery: (1) **`SE(2)` Ground-Plane Translational Invariance** of Stand-By (`tgt_sb = anch_CoM + h_sb * n0`, allowing the robot to step or roll `1+ m` laterally with the impact momentum and stand up over its new support footprint rather than crawling sideways back to pre-impact `(x_0, y_0)`), and (2) **Gated Posture Damping + Simulated-Annealing Unstuck Exploration** (zeroing `q_standby` joint-matching and body-speed penalties while `com_elev < 0.80 * h_com_sb`, and expanding spline exploration to `(0.88, 0.24)` whenever `com_elev < 0.84 * h_com_sb` and `v_body < 0.32 m/s` so low kneeling/side-plank equilibria never trap recovery).
+  - Result: **`4/4` continuous zero-reset upright recoveries** across `1.6 m/s` (`minCoM = 0.30 m → endCoM = 0.49 m`), `2.4 m/s` (`0.20 m → 0.61 m, err = 3.3 cm`), `3.2 m/s` (`0.21 m` shoulder/head cartwheel roll `→ 0.61 m` two-foot stand), and `3.8 m/s` (`13.7 km/h` violent face-down knockdown to `minCoM = 0.12 m →` sprinter lunge `→ 0.59 m` two-foot stand, `err = 4.9 cm`)!
 
 ### C. Natural Discovery of Stand-By / Empowerment Postures ([analyze_intrinsic_standby_empowerment.py](file:///home/b/Desktop/project/test_robot_world/analyze_intrinsic_standby_empowerment.py))
 To discover optimal **Stand-By ("Ready") postures** across environmental noise, pain, and fatigue without human labels, we evaluate the Klyubin–Polani–Nehaniv **Gaussian SNR Channel Capacity** over 3D CoM + distal-limb displacement:
