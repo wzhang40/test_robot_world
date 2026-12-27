@@ -81,8 +81,13 @@ def run_intrinsic_empowerment_analysis(save_dir: Path) -> dict[str, Any]:
     orig_t = torch.as_tensor(ws_frame["origin"], dtype=torch.float32, device=device)
     dirs4_t = torch.as_tensor(np.stack([t1, -t1, t2, -t2], axis=0), dtype=torch.float32, device=device)  # (4, 3)
 
-    M_p = min(len(stat_p), 72)
-    stat_p = stat_p[:M_p]
+    if len(stat_p) > 80:
+        # Select 80 maximally diverse postures across the entire bank (including latest elevated stands/freezes!)
+        from natural_discovery_engine import compute_posture_diversity_weights
+        w_div = compute_posture_diversity_weights(stat_p, cpu_env.model, phys_gids, gpu_env._root_body_id, L)
+        top_idx = np.argsort(-w_div)[:80]
+        stat_p = [stat_p[int(ii)] for ii in sorted(top_idx)]
+    M_p = len(stat_p)
     K_spl = N // M_p
     B_tot = M_p * K_spl
 
