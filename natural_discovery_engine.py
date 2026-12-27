@@ -51,10 +51,12 @@ from general_hang_rl_core import (
     build_se3_multigeom_obs_cpu,
     build_se3_multigeom_obs_gpu,
     extract_phys_geoms,
+    extract_world_solid_obstacles,
     hang_fcap_schedule,
     infer_coord_free_workspace_frame,
     log,
     point_clear_of_world_geoms,
+    project_points_outside_world_obstacles_gpu,
     resolve_penetration_along_contact_normals,
     save_playable_bundle_atomic,
     step_cpu_with_hanger,
@@ -1379,6 +1381,7 @@ def main() -> None:
     ws_t2_t = torch.as_tensor(ws_frame["t2"], dtype=torch.float32, device=device)
     ws_n0_t = torch.as_tensor(ws_frame["n0"], dtype=torch.float32, device=device)
     ws_has_surf = bool(ws_frame["has_surface"])
+    world_solid_obs = extract_world_solid_obstacles(cpu_env.model)
     xfrc_gpu = wp.to_torch(gpu_env.mjw_data.xfrc_applied)
     live_pol_npz = save_dir / "live_policy_playable.npz"
 
@@ -2026,6 +2029,8 @@ def main() -> None:
             if ws_has_surf:
                 h_n0 = torch.sum((p_u - ws_origin_t) * ws_n0_t, dim=-1, keepdim=True)
                 p_u = p_u + torch.clamp(0.028 - h_n0, min=0.0) * ws_n0_t
+            if world_solid_obs:
+                p_u = project_points_outside_world_obstacles_gpu(p_u, world_solid_obs, ws_n0_t, has_surf=ws_has_surf, clearance=0.038)
 
             # 35% verified reachable posture-bank targets within `1.15 * radius` (and `>= min_move` so freezing never solves!)
             d_mat = torch.linalg.norm(cur_g_sub[:, bank_g_t, :] - bank_tgt_t.unsqueeze(0), dim=-1)
@@ -2063,6 +2068,8 @@ def main() -> None:
             if ws_has_surf:
                 h_l = torch.sum((nt_loc - ws_origin_t) * ws_n0_t, dim=-1, keepdim=True)
                 nt_loc = nt_loc + torch.clamp(0.025 * L - h_l, min=0.0) * ws_n0_t
+            if world_solid_obs:
+                nt_loc = project_points_outside_world_obstacles_gpu(nt_loc, world_solid_obs, ws_n0_t, has_surf=ws_has_surf, clearance=0.035)
             ng = torch.where(use_local_or_wp, bank_g_t[pick], ng_rand)
             nt = torch.where(use_local_or_wp.unsqueeze(1), nt_loc, nt_rand)
 

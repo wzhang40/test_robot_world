@@ -416,6 +416,98 @@ def point_clear_of_world_geoms(model: mujoco.MjModel, pt: np.ndarray, clearance:
     return True
 
 
+def extract_world_solid_obstacles(model: mujoco.MjModel) -> list[dict[str, Any]]:
+    """Extract all static solid `<worldbody>` geoms (`bodyid == 0`, non-plane, collision-enabled) in a coordinate-free format."""
+    d_tmp = mujoco.MjData(model)
+    mujoco.mj_forward(model, d_tmp)
+    obs_list: list[dict[str, Any]] = []
+    for gid in range(model.ngeom):
+        if int(model.geom_bodyid[gid]) != 0:
+            continue
+        if int(model.geom_contype[gid]) == 0 and int(model.geom_conaffinity[gid]) == 0:
+            continue
+        gtype = int(model.geom_type[gid])
+        if gtype == int(mujoco.mjtGeom.mjGEOM_PLANE):
+            continue
+        gpos = d_tmp.geom_xpos[gid].astype(np.float32).copy()
+        gmat = d_tmp.geom_xmat[gid].reshape(3, 3).astype(np.float32).copy()
+        gsize = model.geom_size[gid].astype(np.float32).copy()
+        if gtype == int(mujoco.mjtGeom.mjGEOM_BOX):
+            obs_list.append({"kind": "box", "pos": gpos, "mat": gmat, "size": gsize[:3].copy()})
+        elif gtype == int(mujoco.mjtGeom.mjGEOM_SPHERE):
+            obs_list.append({"kind": "sphere", "pos": gpos, "mat": gmat, "rad": float(gsize[0])})
+        elif gtype in (int(mujoco.mjtGeom.mjGEOM_CAPSULE), int(mujoco.mjtGeom.mjGEOM_CYLINDER)):
+            # Bounding oriented box fallback `(r, r, half_len + r)`
+            r_c, hl_c = float(gsize[0]), float(gsize[1])
+            ext = np.array([r_c, r_c, hl_c + (r_c if gtype == int(mujoco.mjtGeom.mjGEOM_CAPSULE) else 0.0)], dtype=np.float32)
+            obs_list.append({"kind": "box", "pos": gpos, "mat": gmat, "size": ext})
+    return obs_list
+
+
+def project_points_outside_world_obstacles_gpu(
+    pts: torch.Tensor,
+    world_obs: list[dict[str, Any]],
+    ws_n0_t: torch.Tensor | None = None,
+    has_surf: bool = False,
+    clearance: float = 0.038,
+) -> torch.Tensor:
+    """Push any 3D target points `(K, 3)` that fall inside static solid `<worldbody>` obstacles out to the nearest exposed surface."""
+    if not world_obs:
+        return pts
+    out = pts.clone()
+    dev = out.device
+    for _ in range(2):
+        for ob in world_obs:
+            c = torch.as_tensor(ob["pos"], dtype=torch.float32, device=dev)
+            if ob["kind"] == "sphere":
+                r_exp = float(ob["rad"]) + clearance
+                dv = out - c.unsqueeze(0)
+                dn = torch.linalg.norm(dv, dim=-1, keepdim=True)
+                inside = dn < r_exp
+                safe_dir = torch.where(dn > 1e-6, dv / torch.clamp(dn, min=1e-6), (ws_n0_t.unsqueeze(0) if ws_n0_t is not None else torch.tensor([[0.0, 0.0, 1.0]], device=dev)))
+                out = torch.where(inside, c.unsqueeze(0) + r_exp * safe_dir, out)
+            elif ob["kind"] == "box":
+                R = torch.as_tensor(ob["mat"], dtype=torch.float32, device=dev)  # columns are local axes in world frame
+                s_exp = torch.as_tensor(ob["size"], dtype=torch.float32, device=dev) + clearance  # (3,)
+                rel = (out - c.unsqueeze(0)) @ R  # (K, 3)
+                inside = (rel.abs() < s_exp.unsqueeze(0)).all(dim=-1)
+                if not bool(inside.any()):
+                    continue
+                # Distances to the 6 faces: [+x, -x, +y, -y, +z, -z] in local coordinates
+                d_pos = s_exp.unsqueeze(0) - rel       # (K, 3)
+                d_neg = s_exp.unsqueeze(0) + rel       # (K, 3)
+                d6 = torch.stack([d_pos[:, 0], d_neg[:, 0], d_pos[:, 1], d_neg[:, 1], d_pos[:, 2], d_neg[:, 2]], dim=-1)  # (K, 6)
+                if has_surf and ws_n0_t is not None:
+                    # Forbid pushing underground through buried underside faces (`dot(face_normal, n0) < -0.5`)
+                    f_normals = torch.stack([R[:, 0], -R[:, 0], R[:, 1], -R[:, 1], R[:, 2], -R[:, 2]], dim=0)  # (6, 3)
+                    buried = (f_normals @ ws_n0_t) < -0.5
+                    d6 = torch.where(buried.unsqueeze(0), torch.full_like(d6, 1e6), d6)
+                best_f = torch.argmin(d6, dim=-1)  # (K,)
+                ax_idx = best_f // 2               # 0, 1, or 2
+                f_sgn = torch.where((best_f % 2) == 0, 1.0, -1.0)
+                rel_pushed = rel.clone()
+                ar_k = torch.arange(out.shape[0], device=dev)
+                rel_pushed[ar_k, ax_idx] = f_sgn * s_exp[ax_idx]
+                pushed_world = c.unsqueeze(0) + (rel_pushed @ R.T)
+                out = torch.where(inside.unsqueeze(-1), pushed_world, out)
+    return out
+
+
+def project_point_outside_world_obstacles_cpu(
+    pt: np.ndarray,
+    world_obs: list[dict[str, Any]],
+    ws_n0: np.ndarray | None = None,
+    has_surf: bool = False,
+    clearance: float = 0.042,
+) -> np.ndarray:
+    """Single-point CPU counterpart of `project_points_outside_world_obstacles_gpu`."""
+    if not world_obs:
+        return np.asarray(pt, dtype=np.float32)
+    t_in = torch.as_tensor(np.asarray(pt, dtype=np.float32), dtype=torch.float32).unsqueeze(0)
+    n0_t = torch.as_tensor(np.asarray(ws_n0, dtype=np.float32), dtype=torch.float32) if ws_n0 is not None else None
+    return project_points_outside_world_obstacles_gpu(t_in, world_obs, n0_t, has_surf=has_surf, clearance=clearance)[0].numpy().astype(np.float32)
+
+
 def infer_coord_free_workspace_frame(
     model: mujoco.MjModel,
     q_home: np.ndarray,

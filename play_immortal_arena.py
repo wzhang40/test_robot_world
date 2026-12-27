@@ -45,8 +45,10 @@ from general_hang_rl_core import (
     build_se3_multigeom_obs_cpu,
     build_se3_multigeom_obs_gpu,
     extract_phys_geoms,
+    extract_world_solid_obstacles,
     infer_coord_free_workspace_frame,
     log,
+    project_point_outside_world_obstacles_cpu,
     save_playable_bundle_atomic,
     sync_cpu_state,
 )
@@ -119,8 +121,10 @@ def select_standby_posture(
             br = torch.sqrt(torch.mean(torch.sum(((pg[:M_h] - gb) / dt) ** 2, dim=-1), dim=-1))
             ok = (~bd[:M_h]) & (ds[:M_h] <= 1.25 * pos_tol) & (sp[:M_h] <= 1.2 * V_CALM_STRICT) & (br <= 1.2 * V_BODY_CALM_STRICT)
             calm_sum += ok.float()
-            mean_g = pg[:M_h].mean(dim=1)
-            elev_sum += torch.clamp(torch.sum((mean_g - orig_t) * n0_t, dim=-1) / max(L_span, 1e-4), 0.0, 1.2)
+            g_proj = torch.sum((pg[:M_h] - orig_t.view(1, 1, 3)) * n0_t.view(1, 1, 3), dim=-1)
+            intrinsic_h = (g_proj.mean(dim=1) - g_proj.min(dim=1).values) if bool(ws_frame.get("has_surface", True)) else (g_proj.max(dim=1).values - g_proj.min(dim=1).values) * 0.5
+            pedestal_bonus = 0.20 * torch.clamp(g_proj.min(dim=1).values, 0.0, L_span) if bool(ws_frame.get("has_surface", True)) else 0.0
+            elev_sum += torch.clamp((intrinsic_h + pedestal_bonus) / max(L_span, 1e-4), 0.0, 1.4)
 
     scores = (calm_sum / 50.0) * 1.4 + (elev_sum / 50.0) * 1.8
     best_i = int(torch.argmax(scores).item())
@@ -592,6 +596,7 @@ def main() -> None:
     a_home = np.asarray(ck["a_home"], dtype=np.float32)
     hold_pool: list[dict[str, Any]] = ck.get("hold_pool", [])
     ws_frame = infer_coord_free_workspace_frame(cpu_env.model, q_home, phys_gids)
+    world_solid_obs = extract_world_solid_obstacles(cpu_env.model)
 
     standby = select_standby_posture(hold_pool, policy, gpu_env, phys_gids_gpu, ws_frame, L, pos_tol, dt)
     if standby is not None:
@@ -695,6 +700,7 @@ def main() -> None:
             u1, u2 = rng.uniform(-0.36 * L, 0.36 * L, size=2)
             u3 = rng.uniform(0.32 * L, 0.90 * L) if ws_frame["has_surface"] else rng.uniform(-0.4 * L, 0.4 * L)
             p_t = (ground_anchor + u1 * t1 + u2 * t2 + u3 * n0).astype(np.float32)
+            p_t = project_point_outside_world_obstacles_cpu(p_t, world_solid_obs, n0, has_surf=has_surf, clearance=0.045)
             return {
                 "skill_id": 2, "g_local": gl, "dur_ticks": 85, "skill_time_s": 0.0,
                 "target_xyz": p_t,
@@ -708,6 +714,7 @@ def main() -> None:
 
             def _orbit_fn(t_s: float) -> tuple[np.ndarray, np.ndarray]:
                 pos = ground_anchor + (amp1 * math.sin(omega * t_s + ph)) * t1 + (amp2 * math.sin(2 * omega * t_s + ph)) * t2 + (base_h + amp3 * math.cos(omega * t_s)) * n0
+                pos = project_point_outside_world_obstacles_cpu(pos, world_solid_obs, n0, has_surf=has_surf, clearance=0.045)
                 vel = (amp1 * omega * math.cos(omega * t_s + ph)) * t1 + (2 * amp2 * omega * math.cos(2 * omega * t_s + ph)) * t2 - (amp3 * omega * math.sin(omega * t_s)) * n0
                 return pos.astype(np.float32), vel.astype(np.float32)
 
@@ -718,7 +725,10 @@ def main() -> None:
             t_catch = 1.25
             ang = float(rng.uniform(0, 2 * math.pi))
             dir_lat = math.cos(ang) * t1 + math.sin(ang) * t2
-            p_catch = ground_anchor + 0.26 * L * dir_lat + (0.68 * L if has_surf else 0.08 * L) * n0
+            p_catch = project_point_outside_world_obstacles_cpu(
+                ground_anchor + 0.26 * L * dir_lat + (0.68 * L if has_surf else 0.08 * L) * n0,
+                world_solid_obs, n0, has_surf=has_surf, clearance=0.055,
+            )
             p_launch = ground_anchor + 1.05 * L * dir_lat + (1.20 * L if has_surf else 0.45 * L) * n0
             g_vec = cpu_env.model.opt.gravity.astype(np.float64)
             v_launch = (p_catch - p_launch - 0.5 * g_vec * (t_catch ** 2)) / t_catch
@@ -745,6 +755,7 @@ def main() -> None:
             p_pad = (ground_anchor + 0.32 * L * s_dir + (0.60 * L if has_surf else 0.0) * n0).astype(np.float32)
             if float(np.linalg.norm(p_pad - p_part)) < 0.18 * L:
                 p_pad = (p_pad + 0.22 * L * s_dir).astype(np.float32)
+            p_pad = project_point_outside_world_obstacles_cpu(p_pad, world_solid_obs, n0, has_surf=has_surf, clearance=0.050)
             return {
                 "skill_id": 5, "g_local": gl, "dur_ticks": 65, "skill_time_s": 0.0,
                 "target_xyz": p_pad, "strike_dir": s_dir,

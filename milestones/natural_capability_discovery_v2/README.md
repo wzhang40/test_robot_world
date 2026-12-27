@@ -47,4 +47,10 @@ see [`../../NATURAL_CAPABILITY_DISCOVERY.md`](../../NATURAL_CAPABILITY_DISCOVERY
 # 9) Deep-Space 0-g Weightlessness (Falling-Cat 402 deg zero-angular-momentum self-rotation & 3.1 cm 0-g projectile catch!)
 .venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_zerog_policy.pt
 .venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/zerog_discovered_skills.npz
+
+# 10) 3D Stepped Parkour / Bouldering Pedestal World (supine-to-staircase climb CoM=0.85m/head=1.27m, 671 deg stair-climb pirouette, bench sitting, storm wall shelter!)
+.venv/bin/python play_immortal_arena.py --checkpoint milestones/natural_capability_discovery_v2/humanoid_parkour_r4_policy.pt
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/parkour_discovered_skills.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/parkour_standby_empowerment_playable.npz
+.venv/bin/python watch.py --playable milestones/natural_capability_discovery_v2/parkour_immortal_arena_showcase.npz
 ```
