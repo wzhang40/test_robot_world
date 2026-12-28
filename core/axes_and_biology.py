@@ -234,9 +234,14 @@ class DimensionlessBiologyEngine:
 
         for ia, aid in enumerate(self.act_ids):
             fr = model.actuator_forcerange[aid]
-            tmax = max(float(max(abs(fr[0]), abs(fr[1]))), 1e-5)
-            self.tau_max[ia] = tmax
             cr = model.actuator_ctrlrange[aid]
+            fr_max = float(max(abs(fr[0]), abs(fr[1])))
+            if fr_max <= 1e-5:
+                gear0 = abs(float(model.actuator_gear[aid, 0]))
+                cr_span = float(max(abs(cr[0]), abs(cr[1]), 1.0))
+                fr_max = max(gear0 * cr_span, 0.25 * scales.F0 * scales.L)
+            tmax = max(fr_max, 1e-5)
+            self.tau_max[ia] = tmax
             cmid = float(np.clip(0.0, cr[0], cr[1]))
             self.u_neutral[ia] = float(2.0 * (cmid - cr[0]) / max(cr[1] - cr[0], 1e-6) - 1.0)
 

@@ -40,7 +40,7 @@ Because this project is managed entirely through Gemini in Antigravity across lo
 
 1. **Persists Everywhere (`git push` / `git clone` across any computer, model, or thinking level):**
    - **[AGENTS.md](../AGENTS.md):** Automatically injected by Antigravity into the system context on **every single turn** in this repository (`<= 24 KB` always-on workspace rule). This guarantees hard rules, file routing, and checklists are never lost when chat history compacts or when switching models/computers.
-   - **`docs/` ([PROJECT_OUTLINE.md](PROJECT_OUTLINE.md), [LESSONS_LEARNED.md](LESSONS_LEARNED.md), [WORKAROUNDS_AND_MAGIC_NUMBERS.md](WORKAROUNDS_AND_MAGIC_NUMBERS.md)):** Version-controlled engineering memory.
+   - **`docs/` ([PROJECT_OUTLINE.md](PROJECT_OUTLINE.md), [IDEA_TREE.md](IDEA_TREE.md), [LESSONS_LEARNED.md](LESSONS_LEARNED.md), [WORKAROUNDS_AND_MAGIC_NUMBERS.md](WORKAROUNDS_AND_MAGIC_NUMBERS.md)):** Version-controlled engineering memory and persistent BFS/DFS research idea tree.
    - **`configs/`, `core/`, `queries/`, `play/`, and `milestones/`:** All code, robot configs, and compact frozen milestone checkpoints/playable `.npz` bundles (`< 3 MB` each, explicitly un-ignored in `.gitignore`).
 2. **Persists Locally on One Machine Only (Git-Ignored due to size `30–100 MB`):**
    - **`runs/` (`checkpoints_natural_discovery/`, etc.):** Full optimizer states and large replay/archive resume checkpoints (`checkpoint_resume.pt`). When moving to a new computer, either copy `runs/` or cold-bootstrap from `milestones/`.
@@ -66,21 +66,25 @@ Because this project is managed entirely through Gemini in Antigravity across lo
   - `core/discovery_combinatorial.py` & `core/standby_empowerment.py` — Combinatorial waves & intrinsic empowerment/Ready ranker.
   - `core/natural_discovery_engine.py` — Unified resumable Discovery $\leftrightarrow$ Closed-Loop RL engine.
 - `queries/`
-  - `queries/catalog.py` — Body-blind movement query specs & archive selectors for filling out clean isolated basics (Ready, pure translation `ω = 0`, pure rotation `v = 0`, steering, stop) and extremes.
+  - `queries/catalog.py` — Body-blind movement query specs & archive selectors for clean isolated basics and extremes.
+  - `queries/hard_tube_3L_core.py`, `queries/run_3L_hard_tube_mjpc_7speeds.py`, `queries/train_3L_hard_tube_ppo.py` — `250 Hz` substep-enforced physical Hard Tube (`R = 3.0 L` fixed & Two-Zone velocity-scaled $R(v) = R_{\text{center}} + w_{\text{sig}}(v)$ + Center-Gated Smooth Speed Ratchet).
+  - `queries/warp_bubble_islands_core.py`, `queries/train_se3_islands_warp_bubble.py` — First-principles `10D SE(3) × (h/h*)` Kinematic Islands + $C^1$-smooth Open-Front Alcubierre Warp Bubble + `MJPC <-> Grouped bmm PPO` solver (`4.25 m/s` upright bipedal sprinting, zero limb names).
 - `play/`
-  - `play/immortal_arena.py`, `play/watch.py`, `play/watch_hang_rl.py` — Real-time `60 FPS` interactive & replay viewers.
+  - `play/immortal_arena.py`, `play/watch.py`, `play/watch_hang_rl.py`, `play/watch_hard_tube_3L.py`, `play/watch_warp_islands.py` — Real-time `60 FPS` (`< 0.25 ms` closed-loop CPU) interactive & replay viewers.
+- `milestones/`
+  - `milestones/natural_capability_discovery_v1/`, `milestones/natural_capability_discovery_v2/`, `milestones/se3_warp_islands_v3/` — Compact GitHub-versioned checkpoints, `fp64` free-floor playable `.npz` bundles, JSON reports, and visual proof filmstrips.
 - Root CLI Entrypoints: [discover.py](../discover.py), [play_immortal_arena.py](../play_immortal_arena.py), [watch.py](../watch.py).
 
 ---
 
-## 5. Active Roadmap (Next Steps After Organization)
+## 5. Current Milestone Status & Active Roadmap (What Next)
 
-1. **Extend Queries on Top of the Existing Working Engine (`queries/catalog.py` + `core/`):**
-   - Plug `DimensionlessBiologyEngine` + bolted local axes `(e_1, e_2, e_3)` cleanly into our working discovery + RL pipeline (`runs/humanoid_neck` / `milestones/natural_capability_discovery_v2`).
-   - Query the existing GPU Predictive Spline + Closed-Loop RL engine to **fill out and master clean isolated basic controls** from discovered viable Ready stances:
-     - Robust Ready stances across heights (resisting motor noise & external weak-point attacks without head/neck pain),
-     - Sustainable constant-velocity translations without rotation (`ω ≈ 0`, forward/backward/lateral & across attitudes),
-     - Clean isolated rotations/turns without translation (`v ≈ 0`) and steered turns (`v ≠ 0, ω ≠ 0`) + clean stop to Ready,
-     - Single-axis & combined empirical extremes (reported only after sustainable closed-loop mastery).
-2. **Cross-Body Sanity Verification (`rover` / `scorpion` / `snake`):**
-   - Confirm zero code edits in `core/` when running the exact same pipeline on a wheeled vehicle (`rover`) or non-humanoid morphology.
+See [docs/IDEA_TREE.md](IDEA_TREE.md) and [docs/reports/LOCOMOTION_AND_WARP_ISLANDS_SUMMARY.md](reports/LOCOMOTION_AND_WARP_ISLANDS_SUMMARY.md) for the full record of what we tried, what worked, and what didn't.
+
+1. **Completed Breakthrough (`Milestone v3` — `milestones/se3_warp_islands_v3/`):**
+   - Broke unimodal PPO's `2.63 m/s` barrel-rolling collapse with zero limb names and zero `core/` modifications, unlocking **sustainable alternating bipedal sprinting at `4.25 m/s` (`1.24 v_0`, `+106.6 m / 26 s`; `3.99 m/s`, `+116.9 m / 30 s` on pure `fp64` CPU free open floor `xfrc_applied === 0`, `z_mean = 0.55 m`, `CoT = 1.01`)**, plus `1.57 m/s` prone crawl, `1.82 m/s` supine crab-scoot, and `2.69 m/s` `e_1` roll.
+2. **Next Queued Directions (Pending User Choice):**
+   - **Efficiency & Arm-Coordination Polish + Immortal Stumble-Recovery (`Branch 2.1d`):** Add dimensionless mechanical effort (`CoT` / torque-squared alongside `du_sq` so unused limbs like the outstretched right arm relax or counter-swing naturally) and remove hard `out_of_niche` resets (`0` speed credit while fallen, full freedom to push off the floor and recover, unblocking `SPIN_E2_IMID` somersault landings and floor-to-sprint recovery).
+   - **Physical Speed Limit & "Weird Faster Gaits" Tournament (`Branch 2.1e`):** Seed a posture-unconstrained (`niche_gate === 1.0`) Open-Front Warp Bubble from *all* discovered islands + broader `MJPC` / evolutionary search so bipedal sprinting, 4-limb cheetah/handspring bounding, and diving vaults compete head-to-head toward the actuator power/speed limit.
+   - **Discrete `60 / 192` Kinematic Taxonomy Screening (`Branch 4.1b`):** Fast `Hang-and-Stand` + short `MJPC` feasibility sweep across the `24` chiral zero-spin orientations + `36` single-axis global spins (`60` rigid modes; `96` with tucked/extended inertia; `192` with high/low elevation) to prune physically empty cells before deep RL mastery.
+   - **Phase-2 Local Pain, Torque-Degrading Fatigue & Noise (`Branch 2.2`) + Unmodified Cross-Body Transfer (`Branch 5.1`: `rover`, `snake`, `scorpion_quad`).**
