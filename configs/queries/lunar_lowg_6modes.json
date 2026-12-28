@@ -1,0 +1,12 @@
+{
+  "name": "lunar_lowg_6modes",
+  "description": "6 lunar low-gravity (g = 1.62 m/s^2 = 1/6 Earth g) discovery modes on configs/robots/humanoid_lunar_lowg.xml, testing automatic Froude/pendulum scaling (v0 = sqrt(g*L), tau0 = sqrt(L/g)) and whether 6x longer aerial hang-time unlocks the forward-traveling aerial Gainer backflip (right_bwd) that 1g rolling friction blocked!",
+  "modes": [
+    {"name": "01_lunar_bound_front_high",       "up": "+e3", "forward": "+e1", "spin": "none",      "height": "high"},
+    {"name": "02_lunar_handstand_bound_high",   "up": "-e3", "forward": "+e1", "spin": "none",      "height": "high"},
+    {"name": "03_lunar_cartwheel_high",         "up": "+e3", "forward": "+e2", "spin": "right_fwd", "height": "high"},
+    {"name": "04_lunar_front_handspring_high",  "up": "+e3", "forward": "+e1", "spin": "right_fwd", "height": "high"},
+    {"name": "05_lunar_gainer_backflip_fwd",    "up": "+e3", "forward": "+e1", "spin": "right_bwd", "height": "high"},
+    {"name": "06_lunar_tornado_pirouette_high", "up": "+e3", "forward": "+e1", "spin": "up_ccw",    "height": "high"}
+  ]
+}

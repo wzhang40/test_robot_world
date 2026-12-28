@@ -1,0 +1,12 @@
+{
+  "name": "modes_6_primary",
+  "description": "6 primary orthogonal moving modes along bolted principal-inertia axes (e1, e2, e3): 3 non-rotating attitudes + 3 principal-inertia rolling axes.",
+  "modes": [
+    {"name": "att_e3p_fwd_e1p_high", "up": "+e3", "forward": "+e1", "spin": "none", "height": "high"},
+    {"name": "att_e1m_fwd_e3p_low",  "up": "-e1", "forward": "+e3", "spin": "none", "height": "low"},
+    {"name": "att_e1p_fwd_e3p_low",  "up": "+e1", "forward": "+e3", "spin": "none", "height": "low"},
+    {"name": "spin_e1_imax",         "spin": "e1", "height": "any"},
+    {"name": "spin_e2_imid",         "spin": "e2", "height": "any"},
+    {"name": "spin_e3_imin",         "spin": "e3", "height": "any"}
+  ]
+}

@@ -7,13 +7,13 @@ Features:
     wide-open front so sprinting bursts are never blocked!).
   - Live hot-reloads `latest.pt` automatically during background GPU training!
   - Interactive controls:
-      * Keys `1 .. 8` : Switch live among all 8 `SE(3)` Kinematic Islands:
-          `1` ATT_UPRIGHT_FWD  | `2` ATT_UPRIGHT_BWD  | `3` ATT_UPRIGHT_LAT  | `4` ATT_VENTRAL_FWD
-          `5` ATT_DORSAL_FWD   | `6` SPIN_E1_IMAX     | `7` SPIN_E2_IMID     | `8` SPIN_E3_IMIN
-      * Keys `+` / `-`: Smoothly adjust Warp-Bubble target speed `+-5%` live (resizing `R(v)`)
-      * Key  `A`      : Toggle automatic speed ratchet ON / OFF
-      * Key  `T`      : Toggle physical Warp-Bubble wall ON <-> Free Open Floor (`F_wall === 0`)
-      * Key  `R`      : Respawn cleanly in the selected island's seed equilibrium
+      * Keys `[` / `]` : Step to Previous / Next Island across all `K` islands (`1 .. 32`)
+      * Keys `1 .. 9`  : Jump directly to Island `1 .. 9`
+      * Key  `F`       : Drop robot onto Supine Floor (`q_home`) to test LIVE closed-loop Stumble/Get-Up Recovery!
+      * Keys `+` / `-` : Smoothly adjust Warp-Bubble target speed `+-5%` live (resizing `R(v)`)
+      * Key  `A`       : Toggle automatic speed ratchet ON / OFF
+      * Key  `T`       : Toggle physical Warp-Bubble wall ON <-> Free Open Floor (`F_wall === 0`)
+      * Key  `R`       : Respawn cleanly in the selected island's seed equilibrium
 """
 
 from __future__ import annotations
@@ -220,9 +220,18 @@ def main() -> None:
     ac.load_state_dict(ck["model"])
     ac.eval()
 
-    island_vmax_map = ck.get("island_best_v_mps", [0.85] * K)
+    island_vmax_map = list(ck.get("island_best_v_mps", [0.85] * K))
+    state_pools = ck.get("state_pools", [[(isl["q_seed"], isl["v_seed"], isl["a_seed"])] for isl in islands])
+    ratch_vt = ck.get("ratchet_vt_mag")
+    if ratch_vt is not None and len(ratch_vt) >= K:
+        m_per = len(ratch_vt) // K
+        for ki in range(K):
+            if float(island_vmax_map[ki]) <= 0.45:
+                island_vmax_map[ki] = float(np.median(ratch_vt[ki * m_per : (ki + 1) * m_per]))
     init_k = max(0, min(K - 1, int(args.island) - 1))
-    init_v = float(args.speed_mps) if args.speed_mps is not None else max(0.45, float(island_vmax_map[init_k]))
+    init_v = float(args.speed_mps) if args.speed_mps is not None else max(0.85, float(island_vmax_map[init_k]))
+
+    q_floor_fall = ck.get("q_home", islands[0]["q_seed"])
 
     state_ui = {
         "k": init_k,
@@ -230,22 +239,37 @@ def main() -> None:
         "auto_ratchet": bool(args.auto_ratchet),
         "wall_on": True,
         "need_reset": True,
+        "drop_floor": False,
     }
+
+    def _switch_island(nk: int) -> None:
+        nk = nk % K
+        state_ui["k"] = nk
+        if args.speed_mps is None:
+            state_ui["v_mps"] = max(0.0, float(island_vmax_map[nk]))
+        state_ui["need_reset"] = True
+        log(f"[ISLAND {nk+1}/{K}] {islands[nk]['name']} | v*={state_ui['v_mps']:.2f} m/s")
 
     def on_key(keycode: int) -> None:
         ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
-        if ch in "12345678" and (int(ch) - 1) < K:
-            nk = int(ch) - 1
-            state_ui["k"] = nk
-            if args.speed_mps is None:
-                state_ui["v_mps"] = max(0.45, float(island_vmax_map[nk]))
+        if ch in "123456789" and (int(ch) - 1) < K:
+            _switch_island(int(ch) - 1)
+        elif ch == "]":
+            _switch_island(state_ui["k"] + 1)
+        elif ch == "[":
+            _switch_island(state_ui["k"] - 1)
+        elif ch == "F":
+            state_ui["drop_floor"] = True
             state_ui["need_reset"] = True
-            log(f"[KEY {ch}] Switched to Island {nk}: {islands[nk]['name']} | v*={state_ui['v_mps']:.2f} m/s")
+            log(f"[KEY F] Dropped onto SUPINE FLOOR to test live recovery into Island {state_ui['k']+1}/{K}: {islands[state_ui['k']]['name']}!")
+        elif ch == "0":
+            state_ui["v_mps"] = 0.0
+            log("[KEY 0] Warp-Bubble Speed -> 0.00 m/s (Standing Hold)")
         elif ch in ("=", "+"):
-            state_ui["v_mps"] = min(2.5 * v0, state_ui["v_mps"] * 1.06 + 0.03)
+            state_ui["v_mps"] = min(2.5 * v0, state_ui["v_mps"] * 1.06 + 0.03 * v0)
             log(f"[KEY +] Warp-Bubble Speed UP -> {state_ui['v_mps']:.2f} m/s ({state_ui['v_mps']/v0:.2f} v0)")
         elif ch in ("-", "_"):
-            state_ui["v_mps"] = max(0.10, state_ui["v_mps"] * 0.94)
+            state_ui["v_mps"] = max(0.0, state_ui["v_mps"] * 0.94 - 0.02 * v0)
             log(f"[KEY -] Warp-Bubble Speed DOWN -> {state_ui['v_mps']:.2f} m/s ({state_ui['v_mps']/v0:.2f} v0)")
         elif ch == "A":
             state_ui["auto_ratchet"] = not state_ui["auto_ratchet"]
@@ -280,6 +304,8 @@ def main() -> None:
                         ac.eval()
                         if "island_best_v_mps" in nck:
                             island_vmax_map[:] = nck["island_best_v_mps"]
+                        if "state_pools" in nck:
+                            state_pools[:] = nck["state_pools"]
                         last_mtime = mt
                         log(f"[LIVE HOT-RELOAD] update={nck.get('update', 0)} ({nck.get('total_steps', 0):,} steps)")
                 except Exception:
@@ -292,13 +318,22 @@ def main() -> None:
             w_sig_f, r_tube_f = float(w_sig_cur), float(r_tube_cur)
 
             if state_ui["need_reset"]:
-                sync_cpu_state(env, np.asarray(isl["q_seed"]), np.asarray(isl["v_seed"]), np.asarray(isl["a_seed"]))
+                if state_ui["drop_floor"]:
+                    q_sp = np.asarray(q_floor_fall, dtype=np.float32)
+                    v_sp = np.zeros(env.model.nv, dtype=np.float32)
+                    a_sp = np.zeros(env.model.nu, dtype=np.float32)
+                    state_ui["drop_floor"] = False
+                elif k < len(state_pools) and len(state_pools[k]) > 1 and float(np.linalg.norm(isl["a_seed"])) < 1e-5:
+                    q_sp, v_sp, a_sp = (np.asarray(x, dtype=np.float32) for x in state_pools[k][1])
+                else:
+                    q_sp = np.asarray(isl["q_seed"], dtype=np.float32)
+                    v_sp = np.zeros(env.model.nv, dtype=np.float32)
+                    a_sp = np.asarray(isl["a_seed"], dtype=np.float32)
+                sync_cpu_state(env, q_sp, v_sp, a_sp)
                 c0 = np.sum(env.data.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0)
                 c0_h = c0 - float(np.dot(c0, n0)) * n0
                 g0 = env.data.geom_xpos[phys_gids]
-                rear_ext = float(np.max(((c0_h[None, :] - g0) @ u_dir) + rbounds))
-                lead0 = max(0.0, r_tube_f - rear_ext - w_sig_f)
-                xb_box[0] = (c0_h + lead0 * u_dir).copy()
+                xb_box[0] = c0_h.copy()
                 pg_box[0] = g0.copy()
                 prev_com = c0.copy()
                 Rb_prev = basis.body_rot_world_cpu(env.data).copy()

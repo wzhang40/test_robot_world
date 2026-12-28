@@ -1,0 +1,12 @@
+{
+  "name": "other_bodies_6modes",
+  "description": "6 universal morphology-blind modes (snapped automatically to each body's principal-inertia eigenvectors): (1) forward upright, (2) backward upright, (3) sideways crab/sidewind, (4) upside-down inverted locomotion, (5) transverse forward somersault/wheel roll, and (6) vertical-axis tornado pirouette / drifting donut spin.",
+  "modes": [
+    {"name": "01_forward_upright",          "up": "+rest_up", "forward": "+rest_fwd",  "spin": "none",      "height": "any"},
+    {"name": "02_backward_upright",         "up": "+rest_up", "forward": "-rest_fwd",  "spin": "none",      "height": "any"},
+    {"name": "03_sideways_crab_sidewind",   "up": "+rest_up", "forward": "+rest_side", "spin": "none",      "height": "any"},
+    {"name": "04_upside_down_inverted",     "up": "-rest_up", "forward": "+rest_fwd",  "spin": "none",      "height": "any"},
+    {"name": "05_forward_somersault_roll",  "up": "+rest_up", "forward": "+rest_fwd",  "spin": "right_fwd", "height": "any"},
+    {"name": "06_tornado_pirouette_spin",   "up": "+rest_up", "forward": "+rest_fwd",  "spin": "up_ccw",    "height": "any"}
+  ]
+}

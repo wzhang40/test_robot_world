@@ -1,0 +1,26 @@
+{
+  "name": "humanoid_wave3_18",
+  "description": "Wave-3 expansion of the 192-mode chiral taxonomy on humanoid_neck (18 brand-new modes, bringing tested humanoid taxonomy cells to 54): supine low head/feet-first scoots, prone/supine lateral crab & high 4-limb lateral planks, Cossack low-squat CCW/CW spinning tops, CW breakdance headspin, pure high straight-arm two-hand handstand pirouette, supine-seeded low/high barrel rolls, low tucked sideways coin-drop roll, inverted low sideways/backward frog-walks, feet-first prone corkscrew, side-lying clock-hand breakdance sweep, and reverse feet-first high 4-limb gallop.",
+  "modes": [
+    {"name": "01_nospin_supine_headfirst_low",          "up": "+e1", "forward": "-e3", "spin": "none",      "height": "low"},
+    {"name": "02_nospin_supine_feetfirst_low",          "up": "+e1", "forward": "+e3", "spin": "none",      "height": "low"},
+    {"name": "03_nospin_prone_sideways_low",            "up": "-e1", "forward": "+e2", "spin": "none",      "height": "low"},
+    {"name": "04_nospin_prone_sideways_plank_high",     "up": "-e1", "forward": "+e2", "spin": "none",      "height": "high"},
+    {"name": "05_nospin_supine_sideways_crab_high",     "up": "+e1", "forward": "+e2", "spin": "none",      "height": "high"},
+    {"name": "06_nospin_sidelying_feetfirst_low",       "up": "+e2", "forward": "-e3", "spin": "none",      "height": "low"},
+
+    {"name": "07_upspin_duck_squat_ccw_low",            "up": "+e3", "forward": "+e1", "spin": "up_ccw",    "height": "low"},
+    {"name": "08_upspin_duck_squat_cw_low",             "up": "+e3", "forward": "+e1", "spin": "up_cw",     "height": "low"},
+    {"name": "09_upspin_head_down_cw_headspin",         "up": "-e3", "forward": "+e1", "spin": "up_cw",     "height": "any"},
+    {"name": "10_upspin_inv_handstand_pirouette_high",  "up": "-e3", "forward": "+e1", "spin": "up_ccw",    "height": "high"},
+    {"name": "11_rightspin_supine_barrel_roll_low",     "up": "+e1", "forward": "-e2", "spin": "right_fwd", "height": "low"},
+    {"name": "12_rightspin_supine_barrel_roll_high",    "up": "+e1", "forward": "-e2", "spin": "right_fwd", "height": "high"},
+
+    {"name": "13_rightspin_side_low_coindrop_roll",     "up": "+e3", "forward": "+e2", "spin": "right_fwd", "height": "low"},
+    {"name": "14_nospin_inv_side_low_frogwalk",         "up": "-e3", "forward": "+e2", "spin": "none",      "height": "low"},
+    {"name": "15_nospin_inv_back_low_frogwalk",         "up": "-e3", "forward": "-e1", "spin": "none",      "height": "low"},
+    {"name": "16_frontspin_prone_feetfirst_corkscrew",  "up": "-e1", "forward": "-e3", "spin": "front_ccw", "height": "low"},
+    {"name": "17_upspin_sidelying_clock_sweep_low",     "up": "+e2", "forward": "+e3", "spin": "up_ccw",    "height": "low"},
+    {"name": "18_nospin_prone_feetfirst_cheetah_high",  "up": "-e1", "forward": "-e3", "spin": "none",      "height": "high"}
+  ]
+}

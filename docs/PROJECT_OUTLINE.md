@@ -66,11 +66,11 @@ Because this project is managed entirely through Gemini in Antigravity across lo
   - `core/discovery_combinatorial.py` & `core/standby_empowerment.py` — Combinatorial waves & intrinsic empowerment/Ready ranker.
   - `core/natural_discovery_engine.py` — Unified resumable Discovery $\leftrightarrow$ Closed-Loop RL engine.
 - `queries/`
+  - `queries/minimal_se3_modes.py` — **Primary minimal, self-contained, portable tube-free `192+` `SE(3)` mode discovery solver** (`xfrc_applied === 0` everywhere, `100%` real onboard sensors, hardware-invariant `M_ALGO = 1,344, MBS = 1,024` across any GPU, optional `--cot-weight`).
   - `queries/catalog.py` — Body-blind movement query specs & archive selectors for clean isolated basics and extremes.
-  - `queries/hard_tube_3L_core.py`, `queries/run_3L_hard_tube_mjpc_7speeds.py`, `queries/train_3L_hard_tube_ppo.py` — `250 Hz` substep-enforced physical Hard Tube (`R = 3.0 L` fixed & Two-Zone velocity-scaled $R(v) = R_{\text{center}} + w_{\text{sig}}(v)$ + Center-Gated Smooth Speed Ratchet).
-  - `queries/warp_bubble_islands_core.py`, `queries/train_se3_islands_warp_bubble.py` — First-principles `10D SE(3) × (h/h*)` Kinematic Islands + $C^1$-smooth Open-Front Alcubierre Warp Bubble + `MJPC <-> Grouped bmm PPO` solver (`4.25 m/s` upright bipedal sprinting, zero limb names).
+  - `queries/hard_tube_3L_core.py`, `queries/warp_bubble_islands_core.py`, `queries/train_se3_islands_warp_bubble.py` — Preserved Hard-Tube & Open-Front Warp-Bubble solvers (`Milestone v3`; superseded one-off research scripts archived under `archive/legacy_experiments/`).
 - `play/`
-  - `play/immortal_arena.py`, `play/watch.py`, `play/watch_hang_rl.py`, `play/watch_hard_tube_3L.py`, `play/watch_warp_islands.py` — Real-time `60 FPS` (`< 0.25 ms` closed-loop CPU) interactive & replay viewers.
+  - `play/watch_minimal_modes.py`, `play/immortal_arena.py`, `play/watch.py`, `play/watch_hang_rl.py`, `play/watch_hard_tube_3L.py`, `play/watch_warp_islands.py` — Real-time `60 FPS` (`< 0.25 ms` closed-loop CPU) interactive & replay viewers.
 - `milestones/`
   - `milestones/natural_capability_discovery_v1/`, `milestones/natural_capability_discovery_v2/`, `milestones/se3_warp_islands_v3/` — Compact GitHub-versioned checkpoints, `fp64` free-floor playable `.npz` bundles, JSON reports, and visual proof filmstrips.
 - Root CLI Entrypoints: [discover.py](../discover.py), [play_immortal_arena.py](../play_immortal_arena.py), [watch.py](../watch.py).

@@ -1,0 +1,26 @@
+{
+  "name": "humanoid_priority_18",
+  "description": "Prioritized 18-mode curriculum (3 chunks x 6 modes at hardware-invariant M=1344): (1-6) No-spin upright & upside-down facing front/side/back high; (7-11) Right-axis spins consistent with travel (cartwheel, front handspring, tucked front somersault, back handspring, tucked back roll); (12-13) Up-axis spins with head up (pirouette run) & head down (breakdance headspin/handstand spin); (14-18) Surprising acrobatic moves (corkscrew torpedo, side-twist vault, high crab-bridge gallop, high 4-limb cheetah bound, low duck-walk sprint).",
+  "modes": [
+    {"name": "01_nospin_front_high",                "up": "+e3", "forward": "+e1", "spin": "none",      "height": "high"},
+    {"name": "02_nospin_side_high",                 "up": "+e3", "forward": "+e2", "spin": "none",      "height": "high"},
+    {"name": "03_nospin_back_high",                 "up": "+e3", "forward": "-e1", "spin": "none",      "height": "high"},
+    {"name": "04_nospin_inv_front_high",            "up": "-e3", "forward": "+e1", "spin": "none",      "height": "high"},
+    {"name": "05_nospin_inv_side_high",             "up": "-e3", "forward": "+e2", "spin": "none",      "height": "high"},
+    {"name": "06_nospin_inv_back_high",             "up": "-e3", "forward": "-e1", "spin": "none",      "height": "high"},
+
+    {"name": "07_rightspin_side_high_cartwheel",    "up": "+e3", "forward": "+e2", "spin": "right_fwd", "height": "high"},
+    {"name": "08_rightspin_front_high_handspring",  "up": "+e3", "forward": "+e1", "spin": "right_fwd", "height": "high"},
+    {"name": "09_rightspin_front_low_somersault",   "up": "+e3", "forward": "+e1", "spin": "right_fwd", "height": "low"},
+    {"name": "10_rightspin_back_high_handspring",   "up": "+e3", "forward": "-e1", "spin": "right_fwd", "height": "high"},
+    {"name": "11_rightspin_back_low_backroll",      "up": "+e3", "forward": "-e1", "spin": "right_fwd", "height": "low"},
+    {"name": "12_upspin_head_up_pirouette",         "up": "+e3", "forward": "+e1", "spin": "up_ccw",    "height": "high"},
+
+    {"name": "13_upspin_head_down_headspin",        "up": "-e3", "forward": "+e1", "spin": "up_ccw",    "height": "any"},
+    {"name": "14_frontspin_corkscrew_torpedo",      "up": "-e1", "forward": "+e3", "spin": "front_ccw", "height": "low"},
+    {"name": "15_frontspin_twist_vault_high",       "up": "+e3", "forward": "+e1", "spin": "front_ccw", "height": "high"},
+    {"name": "16_nospin_crab_bridge_high",          "up": "+e1", "forward": "-e3", "spin": "none",      "height": "high"},
+    {"name": "17_nospin_cheetah_bound_high",        "up": "-e1", "forward": "+e3", "spin": "none",      "height": "high"},
+    {"name": "18_nospin_duck_squat_low",            "up": "+e3", "forward": "+e1", "spin": "none",      "height": "low"}
+  ]
+}

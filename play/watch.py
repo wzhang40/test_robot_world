@@ -518,14 +518,46 @@ def run_live_immortal(args: argparse.Namespace, ckpt: dict) -> None:
                 time.sleep(dt - elapsed)
 
 
+def _load_playable_bundle(npz_path: Path) -> tuple[Any, list[dict[str, Any]], str]:
+    """Load either `metadata_json`-style or `clips_qpos`-style (`free_floor_showcase.npz`) 3D trajectory bundles."""
+    bundle = np.load(npz_path, allow_pickle=False)
+    robot = str(bundle["robot"].item() if bundle["robot"].ndim == 0 else bundle["robot"])
+    if "metadata_json" in bundle:
+        raw_m = bundle["metadata_json"]
+        meta_str = str(raw_m.item() if getattr(raw_m, "ndim", 0) == 0 else raw_m)
+        meta_all = json.loads(meta_str)
+    elif "clips_qpos" in bundle:
+        n_clips = int(bundle["clips_qpos"].shape[0])
+        T_max = int(bundle["clips_qpos"].shape[1])
+        lens = bundle["clip_lengths"] if "clip_lengths" in bundle else np.full(n_clips, T_max, dtype=np.int32)
+        cats = bundle["clip_categories"] if "clip_categories" in bundle else np.array([f"mode_{i:02d}" for i in range(n_clips)])
+        ttls = bundle["clip_titles"] if "clip_titles" in bundle else cats
+        subs = bundle["clip_subtitles"] if "clip_subtitles" in bundle else np.array(["" for _ in range(n_clips)])
+        meta_all = [
+            {
+                "id": i,
+                "steps": i,
+                "clip_idx": i,
+                "clip_len": int(lens[i]),
+                "category": str(cats[i]),
+                "title": str(ttls[i]),
+                "subtitle": str(subs[i]),
+            }
+            for i in range(n_clips)
+        ]
+    else:
+        raise KeyError(f"Unsupported playable .npz archive (keys={list(bundle.keys())}): {npz_path}")
+    return bundle, meta_all, robot
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Watch the robot live, trigger skills, or replay movements.")
-    parser.add_argument("--robot", choices=["humanoid_neck", "humanoid_open", "humanoid", "rover", "snake"], default=None)
+    parser.add_argument("--robot", type=str, default=None, help="Built-in robot name or path to any MuJoCo .xml")
     parser.add_argument("--checkpoint", type=str, default="checkpoints_open_ended_v2/latest.pt")
     parser.add_argument("--museum", type=str, default=None, help="Path to movements/ directory to replay archived discoveries")
     parser.add_argument("--clip", type=int, default=None, help="Replay a single clip_id from Movement Museum")
     parser.add_argument("--highlights", type=str, default=None, help="Path to legacy highlights.npz")
-    parser.add_argument("--playable", type=str, default=None, help="Path to playable_trajectories.npz bundle")
+    parser.add_argument("--playable", "--bundle", dest="playable", type=str, default=None, help="Path to playable .npz trajectory bundle")
     parser.add_argument("--concept", type=int, default=None, help="Target Top-Level Concept index C0..C9")
     parser.add_argument("--chronological", action="store_true")
     parser.add_argument("--speed", type=float, default=1.0)
@@ -549,21 +581,29 @@ def main() -> None:
     if playable_npz_arg is None and args.highlights is not None and Path(args.highlights).exists():
         try:
             _probe = np.load(args.highlights, allow_pickle=False)
-            if "metadata_json" in _probe:
+            if "metadata_json" in _probe or "clips_qpos" in _probe:
                 playable_npz_arg = args.highlights
         except Exception:
             pass
 
     if playable_npz_arg is not None:
-        from spatial_keypoint_ppo import _add_3d_target_markers
-
         npz_path = Path(playable_npz_arg)
         last_mtime = npz_path.stat().st_mtime if npz_path.exists() else 0.0
-        bundle = np.load(npz_path, allow_pickle=False)
-        meta_all = json.loads(str(bundle["metadata_json"]))
-        robot = args.robot or str(bundle["robot"])
+        bundle, meta_all, bundle_robot = _load_playable_bundle(npz_path)
+        robot = args.robot or bundle_robot
         env = BlindRobotEnv(robot=robot, randomize_reset=False)
         dt = (env.model.opt.timestep * env.frame_skip) / max(0.1, args.speed)
+
+        robot_bids = [b for b in range(1, env.model.nbody) if b not in getattr(env, "_ext_body_ids", [])]
+        b_masses = env.model.body_mass[robot_bids]
+        b_mass_norm = b_masses / max(float(np.sum(b_masses)), 1e-6)
+        g_rads = [
+            float(np.linalg.norm(env.data.geom_xpos[g] - env.data.xpos[robot_bids[0]])) + float(env.model.geom_rbound[g])
+            for g in range(env.model.ngeom)
+            if int(env.model.geom_bodyid[g]) in robot_bids
+        ]
+        L_cam = max(0.20, 2.0 * max(g_rads, default=0.6))
+        _marker_fn = None
 
         def _filter_and_sort(m_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
             out = list(m_list)
@@ -577,14 +617,28 @@ def main() -> None:
             return out
 
         meta = _filter_and_sort(meta_all)
+        nav = {"step": 0, "jump": None, "restart": False}
+
+        def _on_key(keycode: int) -> None:
+            ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
+            if ch == "]":
+                nav["step"] = 1
+            elif ch == "[":
+                nav["step"] = -1
+            elif ch == "R":
+                nav["restart"] = True
+            elif ch in "123456789":
+                nav["jump"] = int(ch) - 1
+
         print(
             f"Loaded {len(meta)} playable 3D simulator clips for {robot} from {npz_path}\n"
+            f"  Controls        : '[' / ']' prev/next clip | '1..9' jump to clip | 'R' restart clip\n"
             f"  Live Auto-Reload: ON (automatically picks up newly saved training highlights!)\n"
-            f"  Order           : {'Chronological (Birth #0 -> Latest)' if args.chronological else 'Newest Highlights First (pass --chronological for Birth #0 -> Latest)'}"
+            f"  Order           : {'Chronological (Clip #0 -> Latest)' if args.chronological else 'Newest Highlights First (pass --chronological for Clip #0 -> Latest)'}"
         )
-        with mujoco.viewer.launch_passive(env.model, env.data) as viewer:
-            viewer.cam.distance = 2.0 if robot == "snake" else 2.75
-            viewer.cam.elevation = -23.0
+        with mujoco.viewer.launch_passive(env.model, env.data, key_callback=_on_key) as viewer:
+            viewer.cam.distance = 2.0 if robot == "snake" else max(0.55, 2.30 * L_cam)
+            viewer.cam.elevation = -21.0
             viewer.cam.azimuth = 126.0
             idx = 0
             while viewer.is_running() and meta:
@@ -592,8 +646,7 @@ def main() -> None:
                     try:
                         cur_mt = npz_path.stat().st_mtime
                         if cur_mt > last_mtime:
-                            bundle = np.load(npz_path, allow_pickle=False)
-                            meta_all = json.loads(str(bundle["metadata_json"]))
+                            bundle, meta_all, _ = _load_playable_bundle(npz_path)
                             meta = _filter_and_sort(meta_all)
                             last_mtime = cur_mt
                             idx = 0
@@ -602,39 +655,65 @@ def main() -> None:
                         pass
 
                 m = meta[idx % len(meta)]
-                q_seq = bundle[m["key"]]
+                if "key" in m and m["key"] in bundle:
+                    q_seq = bundle[m["key"]]
+                else:
+                    ci_k = int(m.get("clip_idx", m["id"]))
+                    cl_k = int(m.get("clip_len", bundle["clips_qpos"].shape[1]))
+                    q_seq = bundle["clips_qpos"][ci_k][:cl_k]
                 t_seq = bundle[m["target_key"]] if m.get("target_key") in bundle else None
                 nt_seq = bundle[m["next_target_key"]] if m.get("next_target_key") in bundle else None
                 p_seq = bundle[m["pt_key"]] if m.get("pt_key") in bundle else None
                 b_seq = bundle[m["temp_key"]] if m.get("temp_key") in bundle else None
+                if t_seq is not None and p_seq is not None and _marker_fn is None:
+                    from spatial_keypoint_ppo import _add_3d_target_markers as _mfn
+                    _marker_fn = _mfn
+
                 print(
-                    f"\n=== [Clip #{m['id']:02d} | {m['category'].upper()}] {m['title']} ===\n"
+                    f"\n=== [Clip #{m['id']:02d} ({(idx % len(meta)) + 1}/{len(meta)}) | {m['category'].upper()}] {m['title']} ===\n"
                     f"    {m['subtitle']} ({len(q_seq)} frames = {len(q_seq)*0.04:.1f}s)"
                 )
+                interrupted = False
                 for fi, fq in enumerate(q_seq):
-                    if not viewer.is_running():
+                    if not viewer.is_running() or nav["step"] != 0 or nav["jump"] is not None or nav["restart"]:
+                        interrupted = True
                         break
                     t0 = time.perf_counter()
                     env.data.qpos[:] = fq
                     env.data.qvel[:] = 0.0
                     mujoco.mj_forward(env.model, env.data)
                     viewer.user_scn.ngeom = 0
-                    if t_seq is not None and p_seq is not None:
+                    if t_seq is not None and p_seq is not None and _marker_fn is not None:
                         tb = float(b_seq[fi]) if b_seq is not None else 0.0
                         nxt_p = nt_seq[fi] if nt_seq is not None else None
-                        _add_3d_target_markers(viewer.user_scn, p_seq[fi], t_seq[fi], boredom_temp=tb, next_target_pos=nxt_p)
-                    viewer.cam.lookat[0] = float(env.data.body(env._root_name).xpos[0])
-                    viewer.cam.lookat[1] = float(env.data.body(env._root_name).xpos[1])
-                    viewer.cam.lookat[2] = max(0.18, float(env.data.body(env._top_body_name).xpos[2]) * 0.46)
+                        _marker_fn(viewer.user_scn, p_seq[fi], t_seq[fi], boredom_temp=tb, next_target_pos=nxt_p)
+                    com = np.sum(env.data.xipos[robot_bids] * b_mass_norm[:, None], axis=0)
+                    viewer.cam.lookat[0] = float(com[0])
+                    viewer.cam.lookat[1] = float(com[1])
+                    viewer.cam.lookat[2] = max(0.18 * L_cam, float(com[2]))
                     viewer.sync()
                     rem = dt - (time.perf_counter() - t0)
                     if rem > 0:
                         time.sleep(rem)
-                pause_end = time.perf_counter() + 0.60
-                while viewer.is_running() and time.perf_counter() < pause_end:
-                    viewer.sync()
-                    time.sleep(0.05)
-                idx = (idx + 1) % max(1, len(meta))
+                if not interrupted:
+                    pause_end = time.perf_counter() + 0.60
+                    while viewer.is_running() and time.perf_counter() < pause_end:
+                        if nav["step"] != 0 or nav["jump"] is not None or nav["restart"]:
+                            break
+                        viewer.sync()
+                        time.sleep(0.05)
+                if nav["jump"] is not None:
+                    idx = nav["jump"] % max(1, len(meta))
+                    nav["jump"] = None
+                    nav["step"] = 0
+                    nav["restart"] = False
+                elif nav["restart"]:
+                    nav["restart"] = False
+                elif nav["step"] != 0:
+                    idx = (idx + nav["step"]) % max(1, len(meta))
+                    nav["step"] = 0
+                else:
+                    idx = (idx + 1) % max(1, len(meta))
         return
 
     if args.museum is not None:
@@ -648,6 +727,14 @@ def main() -> None:
     ckpt = None
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
+
+    if ckpt is not None and ckpt.get("solver") == "minimal_se3_modes_v1":
+        sys.argv = ["watch_minimal_modes.py", "--checkpoint", str(args.checkpoint)]
+        if args.skill is not None:
+            sys.argv += ["--mode", str(int(args.skill))]
+        from play.watch_minimal_modes import main as _watch_minimal_main
+        _watch_minimal_main()
+        return
 
     if ckpt is not None and ckpt.get("algo") == "fixed_cube_her_ppo_v8":
         from fixed_cube_her_ppo import (

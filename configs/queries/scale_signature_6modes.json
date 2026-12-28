@@ -1,0 +1,12 @@
+{
+  "name": "scale_signature_6modes",
+  "description": "6 signature translation, inverted, flip & spin modes for testing 16.7x size & 4,600x mass invariance (0.24m / 0.22kg Mini vs 1.2m / 27kg Standard vs 4.0m / 1,000kg Giant Titan) with zero solver changes.",
+  "modes": [
+    {"name": "01_upright_front_sprint",     "up": "+e3", "forward": "+e1", "spin": "none",      "height": "high"},
+    {"name": "02_inverted_handstand_run",   "up": "-e3", "forward": "+e1", "spin": "none",      "height": "high"},
+    {"name": "03_sideways_cartwheel",       "up": "+e3", "forward": "+e2", "spin": "right_fwd", "height": "high"},
+    {"name": "04_front_handspring",         "up": "+e3", "forward": "+e1", "spin": "right_fwd", "height": "high"},
+    {"name": "05_upright_pirouette_run",    "up": "+e3", "forward": "+e1", "spin": "up_ccw",    "height": "high"},
+    {"name": "06_breakdance_headspin",      "up": "-e3", "forward": "+e1", "spin": "up_ccw",    "height": "any"}
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "entry_pool_slot": 1,
+  "records": [
+    {
+      "froude_label": "1/8 v0",
+      "cmd_v_mps": 0.428,
+      "steady_v_mps": 2.0111,
+      "travel_30s_m": 60.78,
+      "mean_z_m": 0.555,
+      "min_z_m": 0.502,
+      "cot": 0.943,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "1/4 v0",
+      "cmd_v_mps": 0.857,
+      "steady_v_mps": 2.4849,
+      "travel_30s_m": 74.41,
+      "mean_z_m": 0.574,
+      "min_z_m": 0.516,
+      "cot": 0.854,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "3/8 v0",
+      "cmd_v_mps": 1.285,
+      "steady_v_mps": 2.8296,
+      "travel_30s_m": 84.15,
+      "mean_z_m": 0.575,
+      "min_z_m": 0.514,
+      "cot": 0.9,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "1/2 v0",
+      "cmd_v_mps": 1.713,
+      "steady_v_mps": 3.087,
+      "travel_30s_m": 91.3,
+      "mean_z_m": 0.574,
+      "min_z_m": 0.52,
+      "cot": 0.902,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "5/8 v0",
+      "cmd_v_mps": 2.142,
+      "steady_v_mps": 3.2755,
+      "travel_30s_m": 97.05,
+      "mean_z_m": 0.57,
+      "min_z_m": 0.515,
+      "cot": 0.943,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "3/4 v0",
+      "cmd_v_mps": 2.57,
+      "steady_v_mps": 3.3793,
+      "travel_30s_m": 100.07,
+      "mean_z_m": 0.568,
+      "min_z_m": 0.502,
+      "cot": 0.96,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "7/8 v0",
+      "cmd_v_mps": 2.998,
+      "steady_v_mps": 3.522,
+      "travel_30s_m": 104.45,
+      "mean_z_m": 0.566,
+      "min_z_m": 0.507,
+      "cot": 0.974,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "1.0 v0",
+      "cmd_v_mps": 3.427,
+      "steady_v_mps": 3.6191,
+      "travel_30s_m": 107.21,
+      "mean_z_m": 0.563,
+      "min_z_m": 0.491,
+      "cot": 0.989,
+      "sustained_30s_free_floor": true
+    },
+    {
+      "froude_label": "1.25 v0",
+      "cmd_v_mps": 4.284,
+      "steady_v_mps": 3.7189,
+      "travel_30s_m": 110.01,
+      "mean_z_m": 0.554,
+      "min_z_m": 0.493,
+      "cot": 1.014,
+      "sustained_30s_free_floor": true
+    }
+  ]
+}

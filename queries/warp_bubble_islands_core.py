@@ -57,11 +57,8 @@ from core.general_hang_rl_core import (
 )
 from core.kinematics import introspect_morphology, measure_body_scale
 from core.universal_gpu_env import UniversalMjWarpEnv
-from queries.eval_option2_ready_24grid import (
-    compute_com_cpu,
-    derive_intrinsic_8_directions,
-    load_canonical_ready_posture,
-)
+def compute_com_cpu(cpu_env: BlindRobotEnv, body_ids: list[int] | np.ndarray, body_masses_norm: np.ndarray) -> np.ndarray:
+    return np.sum(cpu_env.data.xipos[body_ids] * body_masses_norm[:, None], axis=0)
 from queries.hard_tube_3L_core import (
     FINE_FROUDE_11,
     compute_link_courant_wall_gains,
@@ -693,6 +690,257 @@ def discover_se3_kinematic_islands(
     return islands
 
 
+def build_islands_from_query_file(
+    query_json_path: Path | str,
+    cpu_env: BlindRobotEnv,
+    basis: BoltedLocalInertiaBasis,
+    phys_gids: list[int],
+    n0: np.ndarray,
+    t1: np.ndarray,
+    L: float,
+) -> list[dict[str, Any]]:
+    """Build `K` first-principles `SE(3)` islands directly from a human-readable JSON query file + XML model ONLY!
+
+    Zero precomputed `.pt` / `READY` checkpoint required:
+      - Introspects bilateral mirror axis `lr` + sagittal axes `s0, s1` from XML link-mass symmetry.
+      - Measures reachable CoM height span `[h_p05, h_p95]` per `up` orientation directly from XML joint limits
+        (car-safe when `h_p95 - h_p05 < 0.04 * L`, scale-invariant via `* L` from `1 cm` Ant to `4 m` Elephant).
+      - Uses XML neutral joint pose `q_rel` rotated to `(up, forward)` (or first collision-free joint pose inside
+        `[h_min, h_max]` when neutral `q_rel` sits outside a `low` band).
+    """
+    cfg = json.loads(Path(query_json_path).read_text(encoding="utf-8"))
+    modes_cfg = cfg["modes"]
+    m = cpu_env.model
+    d_tmp = mujoco.MjData(m)
+
+    u_world = np.asarray(t1, dtype=np.float64)
+    u_world = u_world - float(np.dot(u_world, n0)) * n0
+    u_world /= max(float(np.linalg.norm(u_world)), 1e-8)
+    s_roll_world = np.cross(n0, u_world)
+    s_roll_world /= max(float(np.linalg.norm(s_roll_world)), 1e-8)
+    n0_u = np.asarray(n0, dtype=np.float64)
+    M_world = np.column_stack([u_world, s_roll_world, n0_u])
+
+    q_rel = np.zeros(m.nq, dtype=np.float64)
+    qa_root = int(m.joint(cpu_env._root_freejoint_name).qposadr[0]) if cpu_env._root_freejoint_name else 0
+    if cpu_env._root_freejoint_name:
+        q_rel[qa_root + 3 : qa_root + 7] = [1.0, 0.0, 0.0, 0.0]
+    j_qadr, j_low, j_high = [], [], []
+    for j in range(m.njnt):
+        if int(m.jnt_type[j]) == int(mujoco.mjtJoint.mjJNT_HINGE):
+            qa_j = int(m.jnt_qposadr[j])
+            lo = float(m.jnt_range[j, 0]) if bool(m.jnt_limited[j]) else -1.5
+            hi = float(m.jnt_range[j, 1]) if bool(m.jnt_limited[j]) else 1.5
+            q_rel[qa_j] = float(np.clip(0.0, lo, hi))
+            j_qadr.append(qa_j)
+            j_low.append(lo)
+            j_high.append(hi)
+    j_qadr_a = np.array(j_qadr, dtype=np.int64)
+    j_low_a = np.array(j_low, dtype=np.float64)
+    j_high_a = np.array(j_high, dtype=np.float64)
+    rbounds = m.geom_rbound[phys_gids]
+
+    d_tmp.qpos[:] = q_rel
+    mujoco.mj_forward(m, d_tmp)
+    # Record baseline resting geom overlap of the XML's own neutral `q_rel` so resting adjacent shapes aren't rejected as self-collisions!
+    base_self_dist = min(
+        [0.0]
+        + [
+            float(d_tmp.contact[ci].dist)
+            for ci in range(d_tmp.ncon)
+            if d_tmp.contact[ci].geom1 > 0 and d_tmp.contact[ci].geom2 > 0
+        ]
+    )
+    self_pen_thresh = min(-0.006 * L, base_self_dist - 0.004 * L)
+
+    axis_to_idx = {"e1": 0, "e2": 1, "e3": 2}
+
+    def _parse_axis(tok: str) -> tuple[int, np.ndarray]:
+        t = tok.strip().lower()
+        sgn = -1.0 if t.startswith("-") else 1.0
+        key = t.lstrip("+-")
+        idx = int(axis_to_idx[key])
+        vec = np.zeros(3, dtype=np.float64)
+        vec[idx] = sgn
+        return idx, vec
+
+    def _geom_vertical_extents(d_in: mujoco.MjData) -> np.ndarray:
+        exts = np.empty(len(phys_gids), dtype=np.float64)
+        for idx_g, gid in enumerate(phys_gids):
+            gt = int(m.geom_type[gid])
+            sz = m.geom_size[gid]
+            Rg = d_in.geom_xmat[gid].reshape(3, 3)
+            if gt == int(mujoco.mjtGeom.mjGEOM_SPHERE):
+                exts[idx_g] = float(sz[0])
+            elif gt == int(mujoco.mjtGeom.mjGEOM_CAPSULE):
+                exts[idx_g] = float(sz[0]) + float(sz[1]) * abs(float(np.dot(Rg[:, 2], n0_u)))
+            elif gt == int(mujoco.mjtGeom.mjGEOM_BOX):
+                exts[idx_g] = float(np.sum(np.abs(Rg.T @ n0_u) * sz[:3]))
+            elif gt == int(mujoco.mjtGeom.mjGEOM_CYLINDER):
+                c_ax = abs(float(np.dot(Rg[:, 2], n0_u)))
+                exts[idx_g] = float(sz[0]) * math.sqrt(max(0.0, 1.0 - c_ax * c_ax)) + float(sz[1]) * c_ax
+            elif gt == int(mujoco.mjtGeom.mjGEOM_ELLIPSOID):
+                exts[idx_g] = float(np.linalg.norm((Rg.T @ n0_u) * sz[:3]))
+            else:
+                exts[idx_g] = float(m.geom_rbound[gid])
+        return exts
+
+    def _orient_q(q_in: np.ndarray, v_up_b: np.ndarray, v_fwd_b: np.ndarray, tilt_rad: float = 0.0) -> tuple[np.ndarray, bool, float]:
+        qc = np.asarray(q_in, dtype=np.float64).copy()
+        if cpu_env._root_freejoint_name:
+            qc[qa_root : qa_root + 3] = 0.0
+            qc[qa_root + 3 : qa_root + 7] = [1.0, 0.0, 0.0, 0.0]
+        d_tmp.qpos[:] = qc
+        mujoco.mj_forward(m, d_tmp)
+        Rb_id = basis.body_rot_world_cpu(d_tmp)
+        M_body = np.column_stack([v_fwd_b, np.cross(v_up_b, v_fwd_b), v_up_b])
+        Rb_tgt = M_world @ M_body.T
+        if abs(tilt_rad) > 1e-6:
+            R_tilt = np.zeros(9, dtype=np.float64)
+            mujoco.mju_quat2Mat(R_tilt, _axis_angle_to_quat_wxyz(s_roll_world, tilt_rad))
+            Rb_tgt = R_tilt.reshape(3, 3) @ Rb_tgt
+        R_root = Rb_tgt @ Rb_id.T
+        if cpu_env._root_freejoint_name:
+            qw = np.zeros(4, dtype=np.float64)
+            mujoco.mju_mat2Quat(qw, R_root.ravel())
+            qc[qa_root + 3 : qa_root + 7] = qw
+        d_tmp.qpos[:] = qc
+        mujoco.mj_forward(m, d_tmp)
+        self_pen = any(
+            d_tmp.contact[ci].geom1 > 0 and d_tmp.contact[ci].geom2 > 0 and d_tmp.contact[ci].dist < self_pen_thresh
+            for ci in range(d_tmp.ncon)
+        )
+        v_exts = _geom_vertical_extents(d_tmp)
+        min_h = float(np.min((d_tmp.geom_xpos[phys_gids] @ n0_u) - v_exts))
+        if cpu_env._root_freejoint_name:
+            qc[qa_root : qa_root + 3] += (0.002 * L - min_h) * n0_u
+        d_tmp.qpos[:] = qc
+        mujoco.mj_forward(m, d_tmp)
+        c_pos = np.sum(d_tmp.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0)
+        return qc.astype(np.float32), (not self_pen), float(np.dot(c_pos, n0_u))
+
+    rng = np.random.default_rng(2026)
+    n_q = len(j_qadr_a)
+    if n_q > 0:
+        # 100% symmetry-free joint-range sampling: neutral pose + global interpolation rays + uniform random configurations
+        q0_j = q_rel[j_qadr_a]
+        alphas = np.linspace(0.0, 1.0, 32)[:, None]
+        rays_lo = (1.0 - alphas) * q0_j[None, :] + alphas * j_low_a[None, :]
+        rays_hi = (1.0 - alphas) * q0_j[None, :] + alphas * j_high_a[None, :]
+        rays_span = (1.0 - alphas) * j_low_a[None, :] + alphas * j_high_a[None, :]
+        rand_u = rng.uniform(j_low_a, j_high_a, size=(416, n_q))
+        Q_samp = np.vstack([q0_j[None, :], rays_lo, rays_hi, rays_span, rand_u])
+    else:
+        Q_samp = np.zeros((1, 0))
+
+    up_spans: dict[tuple[int, int, int], list[tuple[float, np.ndarray]]] = {}
+    islands: list[dict[str, Any]] = []
+
+    for ki, mspec in enumerate(modes_cfg):
+        sp_tok = str(mspec.get("spin", "none")).strip().lower()
+        is_spin = sp_tok not in ("none", "0", "", "false")
+        h_band = str(mspec.get("height", "any")).strip().lower()
+
+        if is_spin:
+            ax_idx, ax_vec = _parse_axis(sp_tok)
+            # Align `ax_vec` sideways with `s_roll_world` from neutral XML pose
+            perp_up = _parse_axis("+e3")[1] if abs(float(np.dot(ax_vec, _parse_axis("+e3")[1]))) < 0.5 else _parse_axis("+e1")[1]
+            v_fw_sp = np.cross(perp_up, ax_vec)
+            q_seed, _, h_seed_m = _orient_q(q_rel, perp_up, v_fw_sp, 0.0)
+            wb_star = np.zeros(3, dtype=np.float32)
+            wb_star[ax_idx] = float(math.tanh(1.0))
+            phi9 = np.concatenate([np.zeros(6, dtype=np.float32), wb_star], axis=0)
+            islands.append({
+                "island_id": ki,
+                "name": str(mspec["name"]),
+                "is_spin": True,
+                "spin_axis_idx": ax_idx,
+                "q_seed": q_seed,
+                "v_seed": np.zeros(m.nv, dtype=np.float32),
+                "a_seed": np.zeros(m.nu, dtype=np.float32),
+                "u_dir": u_world.copy(),
+                "s_roll": s_roll_world.copy(),
+                "gb_star": np.zeros(3, dtype=np.float32),
+                "ub_star": np.zeros(3, dtype=np.float32),
+                "wb_star": wb_star,
+                "h_star_m": round(max(h_seed_m, 0.04 * L), 4),
+                "h_min_m": 0.0,
+                "h_max_m": round(100.0 * L, 4),
+                "h_scale_m": round(0.12 * L, 4),
+                "phi9": phi9,
+                "seed_com_z": round(h_seed_m, 4),
+            })
+            continue
+
+        _, v_up = _parse_axis(str(mspec["up"]))
+        _, v_fw = _parse_axis(str(mspec["forward"]))
+        ukey = (int(round(v_up[0])), int(round(v_up[1])), int(round(v_up[2])))
+        if ukey not in up_spans:
+            samples_u: list[tuple[float, np.ndarray]] = []
+            for si in range(len(Q_samp)):
+                qt = q_rel.copy()
+                if len(j_qadr_a) > 0:
+                    qt[j_qadr_a] = Q_samp[si]
+                tilt = float(rng.uniform(-0.38, 0.38)) if si > 4 else 0.0
+                _, ok_c, hc = _orient_q(qt, v_up, v_fw, tilt_rad=tilt)
+                if ok_c:
+                    samples_u.append((hc, qt.copy()))
+            if not samples_u:
+                _, _, hc0 = _orient_q(q_rel, v_up, v_fw, 0.0)
+                samples_u.append((hc0, q_rel.copy()))
+            up_spans[ukey] = samples_u
+
+        samples_u = up_spans[ukey]
+        hs_arr = np.array([x[0] for x in samples_u], dtype=np.float64)
+        h_lo, h_hi = float(np.percentile(hs_arr, 1)), float(np.percentile(hs_arr, 99))
+        dh = max(h_hi - h_lo, 0.02 * L)
+        h_ref_scale = max(h_hi, 0.20 * L)
+
+        if (h_hi - h_lo) < 0.04 * L or h_band == "any":
+            h_min_m, h_max_m = 0.0, 100.0 * L
+        elif h_band == "high":
+            h_min_m, h_max_m = min(h_lo + 0.44 * dh, 0.76 * h_hi), 100.0 * L
+        elif h_band == "low":
+            h_min_m, h_max_m = 0.0, h_lo + 0.42 * dh
+        else:
+            raise ValueError(f"Unknown height='{h_band}' in {query_json_path}")
+
+        # Prefer neutral XML pose `q_rel` rotated to `(v_up, v_fw)` whenever its CoM falls inside `[h_min_m, h_max_m]`;
+        # otherwise pick a collision-free joint sample inside `[h_min_m, h_max_m]`!
+        q_seed, ok0, h_seed_m = _orient_q(q_rel, v_up, v_fw, 0.0)
+        if (not ok0) or not (h_min_m <= h_seed_m <= h_max_m):
+            target_h = (h_lo + 0.72 * dh) if h_band == "high" else (h_lo + 0.20 * dh)
+            best_qt = min(samples_u, key=lambda x: abs(x[0] - target_h))[1]
+            q_seed, _, h_seed_m = _orient_q(best_qt, v_up, v_fw, 0.0)
+
+        gb_star = (-v_up).astype(np.float32)
+        ub_star = v_fw.astype(np.float32)
+        wb_star = np.zeros(3, dtype=np.float32)
+        phi9 = np.concatenate([gb_star, ub_star, wb_star], axis=0).astype(np.float32)
+        islands.append({
+            "island_id": ki,
+            "name": str(mspec["name"]),
+            "is_spin": False,
+            "spin_axis_idx": -1,
+            "q_seed": q_seed,
+            "v_seed": np.zeros(m.nv, dtype=np.float32),
+            "a_seed": np.zeros(m.nu, dtype=np.float32),
+            "u_dir": u_world.copy(),
+            "s_roll": s_roll_world.copy(),
+            "gb_star": gb_star,
+            "ub_star": ub_star,
+            "wb_star": wb_star,
+            "h_star_m": round(max(h_seed_m, 0.04 * L), 4),
+            "h_min_m": round(float(h_min_m), 4),
+            "h_max_m": round(float(h_max_m), 4),
+            "h_scale_m": round(float(0.24 * h_ref_scale), 4),
+            "phi9": phi9,
+            "seed_com_z": round(h_seed_m, 4),
+        })
+
+    return islands
+
+
 def compute_omega_body_tau0_gpu(R_prev: torch.Tensor, R_now: torch.Tensor, dt: float, tau0: float) -> torch.Tensor:
     """Exact `SO(3)` Rodriguez log-map body-frame dimensionless angular velocity `omega_body * tau0` (`(N, 3)`)."""
     dR = torch.matmul(R_prev.transpose(1, 2), R_now)
@@ -744,8 +992,11 @@ def compute_warp_island_reward_gpu(
     r_center_m: float,
     v0: float,
     h_star_m_env: torch.Tensor | None = None,
+    h_min_m_env: torch.Tensor | None = None,
+    h_max_m_env: torch.Tensor | None = None,
+    h_scale_m_env: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Compute Open-Front Alcubierre Warp-Bubble + First-Principles 10D `SE(3) x (h/h*)` Voronoi Island reward!"""
+    """Compute Open-Front Alcubierre Warp-Bubble + First-Principles 10D `SE(3) x [h_min, h_max]` Voronoi Island reward!"""
     Rb_T = Rb_now.transpose(1, 2)
     gb_now = torch.matmul(Rb_T, (-n0_t).expand(Rb_now.shape[0], 3).unsqueeze(-1)).squeeze(-1)
     ub_now = torch.matmul(Rb_T, u_dir_env.unsqueeze(-1)).squeeze(-1)
@@ -756,23 +1007,25 @@ def compute_warp_island_reward_gpu(
     omega_roll_tau0 = (omega_world_tau0 * s_roll_env).sum(dim=-1)
     h_now_m = (com_now * n0_t).sum(dim=-1)
 
-    # 1) Non-Spinning Attitude Islands:
-    #    - +-48 deg sprint-lean deadzone (`g_dot >= 0.669`), +-52 deg yaw swing (`u_dot >= 0.615`),
-    #    - Seed-relative CoM elevation `h(t) / h*(q_seed) >= 0.76` (`0` penalty above `0.76 * h*`, including aerial flight `> 1.0`!;
-    #      prevents bipedal `READY` `h*=0.67m` from collapsing into `0.20m` butt-scooting, while car `h*=0.14L` & ventral `h*=0.20m` stay low!).
+    # 1) Non-Spinning Attitude Islands (`omega = 0` around ALL 3 axes + target `(gb_star, ub_star)` + `[h_min, h_max]`):
     g_dot = (gb_now * gb_star_env).sum(dim=-1)
     u_dot = (ub_now * ub_star_env).sum(dim=-1)
     g_def = torch.clamp(0.669 - g_dot, min=0.0)
     u_def = torch.clamp(0.615 - u_dot, min=0.0)
-    if h_star_m_env is not None:
+    if h_min_m_env is not None and h_max_m_env is not None:
+        hsc = torch.clamp(h_scale_m_env if h_scale_m_env is not None else torch.full_like(h_now_m, 0.12), min=1e-5)
+        h_def = torch.clamp((h_min_m_env - h_now_m) / hsc, min=0.0) + torch.clamp((h_now_m - h_max_m_env) / hsc, min=0.0)
+        collapsed_h = (h_now_m < (h_min_m_env - 0.85 * hsc)) | (h_now_m > (h_max_m_env + 0.85 * hsc))
+    elif h_star_m_env is not None:
         h_ratio = h_now_m / torch.clamp(h_star_m_env, min=0.04)
         h_def = torch.clamp(0.76 - h_ratio, min=0.0)
         collapsed_h = h_ratio < 0.56
     else:
         h_def = torch.zeros_like(g_def)
         collapsed_h = torch.zeros_like(is_spin_env)
-    spin_excess = torch.clamp(omega_roll_tau0.abs() - 1.25, min=0.0)
-    gate_att = torch.exp(-4.5 * (g_def * g_def + 2.2 * h_def * h_def + 0.65 * u_def * u_def + 0.50 * spin_excess * spin_excess))
+    omega_3d_mag = torch.linalg.norm(omega_b_tau0, dim=-1)
+    spin_excess = torch.clamp(omega_3d_mag - 1.35, min=0.0)
+    gate_att = torch.exp(-4.5 * (g_def * g_def + 2.2 * h_def * h_def + 0.65 * u_def * u_def + 0.45 * spin_excess * spin_excess))
     pen_att = 0.55 * (g_def * g_def + 2.0 * h_def * h_def + 0.5 * u_def * u_def) + 0.15 * spin_excess * spin_excess
     fallen_att = (g_dot < 0.32) | collapsed_h
 
@@ -799,7 +1052,7 @@ def compute_warp_island_reward_gpu(
     niche_pen = torch.where(is_spin_env, pen_spin, pen_att)
     out_of_niche = torch.where(is_spin_env, fallen_spin, fallen_att)
 
-    # 3) Open-Front Alcubierre Warp-Bubble Potential:
+    # 3) Open-Front Alcubierre Warp-Bubble Potential (moving-only `v* > 0`):
     d_c = com_now - x_bubble
     d_ch = d_c - (d_c * n0_t).sum(dim=-1, keepdim=True) * n0_t
     s_lead = (d_ch * u_dir_env).sum(dim=-1)
@@ -907,17 +1160,19 @@ def render_open_front_warp_filmstrip_row(
     title: str,
     subtitle: str,
     n_cols: int = 8,
+    closeup: bool = False,
+    shared_renderer: mujoco.Renderer | None = None,
 ) -> Image.Image:
     """Render side-oblique filmstrip showing the U-shaped OPEN-FRONT Alcubierre Warp Bubble + inner cyan pocket!"""
     data = mujoco.MjData(model)
     tile_w, tile_h, hdr_h = 235, 168, 24
-    renderer = mujoco.Renderer(model, height=tile_h, width=tile_w)
+    renderer = shared_renderer if shared_renderer is not None else mujoco.Renderer(model, height=tile_h, width=tile_w)
     cam = mujoco.MjvCamera()
     mujoco.mjv_defaultFreeCamera(model, cam)
-    cam.distance = max(5.6, 1.68 * r_tube_m)
-    cam.elevation = -26.0
+    cam.distance = 2.65 if closeup else max(5.6, 1.68 * r_tube_m)
+    cam.elevation = -18.0 if closeup else -26.0
     yaw_u = math.atan2(float(u_dir[1]), float(u_dir[0]))
-    cam.azimuth = math.degrees(yaw_u) + 102.0
+    cam.azimuth = math.degrees(yaw_u) + (92.0 if closeup else 102.0)
 
     u_xy = np.array([math.cos(yaw_u), math.sin(yaw_u)], dtype=np.float64)
     w_xy = np.array([-math.sin(yaw_u), math.cos(yaw_u)], dtype=np.float64)
@@ -938,48 +1193,55 @@ def render_open_front_warp_filmstrip_row(
         fw_now = float(fwall_seq[fi]) if fi < len(fwall_seq) else 0.0
         s_along = float(np.dot(c_now - c0, u_dir))
 
-        mid_look = 0.62 * c_now + 0.38 * xb_now
-        cam.lookat[:] = [float(mid_look[0]), float(mid_look[1]), 0.45]
+        if closeup:
+            cam.lookat[:] = [float(c_now[0]), float(c_now[1]), max(0.32, float(c_now[2]))]
+        else:
+            mid_look = 0.62 * c_now + 0.38 * xb_now
+            cam.lookat[:] = [float(mid_look[0]), float(mid_look[1]), 0.45]
         renderer.update_scene(data, camera=cam)
         scn = renderer.scene
 
         wall_rgba = (
-            np.array([1.0, 0.32, 0.18, 0.56], dtype=np.float32)
+            np.array([1.0, 0.32, 0.18, 0.25 if closeup else 0.56], dtype=np.float32)
             if fw_now > 0.05
-            else np.array([0.15, 0.92, 0.48, 0.40], dtype=np.float32)
+            else np.array([0.15, 0.92, 0.48, 0.22 if closeup else 0.40], dtype=np.float32)
         )
-        inner_rgba = np.array([0.22, 0.78, 0.98, 0.34], dtype=np.float32)
+        inner_rgba = np.array([0.22, 0.78, 0.98, 0.18 if closeup else 0.34], dtype=np.float32)
+        h_in = 0.08 if closeup else 0.30
+        h_out = 0.12 if closeup else 0.65
+        r_in = 0.018 if closeup else 0.032
+        r_out = 0.024 if closeup else 0.048
 
         if scn.ngeom + 56 < scn.maxgeom:
             # Gold bubble center sphere
             g_c = scn.geoms[scn.ngeom]
             mujoco.mjv_initGeom(
-                g_c, mujoco.mjtGeom.mjGEOM_SPHERE, np.array([0.09, 0.0, 0.0], dtype=np.float64),
-                np.array([xb_now[0], xb_now[1], 0.06], dtype=np.float64),
+                g_c, mujoco.mjtGeom.mjGEOM_SPHERE, np.array([0.07 if closeup else 0.09, 0.0, 0.0], dtype=np.float64),
+                np.array([xb_now[0], xb_now[1], 0.05], dtype=np.float64),
                 np.eye(3, dtype=np.float64).ravel(),
-                np.array([0.98, 0.82, 0.20, 0.88], dtype=np.float32),
+                np.array([0.98, 0.82, 0.20, 0.75], dtype=np.float32),
             )
             scn.ngeom += 1
 
-            # Inner cyan comfort pocket U-arc (rear semicircle + open front!)
+            # Inner cyan comfort pocket U-arc (low ground curb cones in closeup so view of robot is never blocked!)
             for pi in range(15):
-                ang = 0.5 * math.pi + math.pi * (float(pi) / 14.0)  # +90 deg .. +270 deg (rear half only!)
+                ang = 0.5 * math.pi + math.pi * (float(pi) / 14.0)
                 p2 = xb_now[:2] + r_center_m * (math.cos(ang) * u_xy + math.sin(ang) * w_xy)
                 gp = scn.geoms[scn.ngeom]
                 mujoco.mjv_initGeom(
-                    gp, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([0.032, 0.30, 0.0], dtype=np.float64),
-                    np.array([p2[0], p2[1], 0.30], dtype=np.float64), np.eye(3, dtype=np.float64).ravel(), inner_rgba,
+                    gp, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([r_in, h_in, 0.0], dtype=np.float64),
+                    np.array([p2[0], p2[1], h_in], dtype=np.float64), np.eye(3, dtype=np.float64).ravel(), inner_rgba,
                 )
                 scn.ngeom += 1
 
-            # Outer green/red physical rear semicircle (`ang in [90..270 deg]`) + open-front lateral rails (`s_par > 0`)!
+            # Outer green/red physical rear semicircle + open-front lateral rails
             for pi in range(19):
                 ang = 0.5 * math.pi + math.pi * (float(pi) / 18.0)
                 p2 = xb_now[:2] + r_tube_m * (math.cos(ang) * u_xy + math.sin(ang) * w_xy)
                 gp = scn.geoms[scn.ngeom]
                 mujoco.mjv_initGeom(
-                    gp, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([0.048, 0.65, 0.0], dtype=np.float64),
-                    np.array([p2[0], p2[1], 0.65], dtype=np.float64), np.eye(3, dtype=np.float64).ravel(), wall_rgba,
+                    gp, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([r_out, h_out, 0.0], dtype=np.float64),
+                    np.array([p2[0], p2[1], h_out], dtype=np.float64), np.eye(3, dtype=np.float64).ravel(), wall_rgba,
                 )
                 scn.ngeom += 1
             for side_sgn in (-1.0, 1.0):
@@ -988,8 +1250,8 @@ def render_open_front_warp_filmstrip_row(
                     p2 = xb_now[:2] + s_fwd * u_xy + (side_sgn * r_tube_m) * w_xy
                     gp = scn.geoms[scn.ngeom]
                     mujoco.mjv_initGeom(
-                        gp, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([0.042, 0.55, 0.0], dtype=np.float64),
-                        np.array([p2[0], p2[1], 0.55], dtype=np.float64), np.eye(3, dtype=np.float64).ravel(), wall_rgba,
+                        gp, mujoco.mjtGeom.mjGEOM_CYLINDER, np.array([r_out * 0.88, h_out * 0.85, 0.0], dtype=np.float64),
+                        np.array([p2[0], p2[1], h_out * 0.85], dtype=np.float64), np.eye(3, dtype=np.float64).ravel(), wall_rgba,
                     )
                     scn.ngeom += 1
 
@@ -1003,7 +1265,8 @@ def render_open_front_warp_filmstrip_row(
         )
         row.paste(tile, (col * tile_w, hdr_h))
 
-    renderer.close()
+    if shared_renderer is None:
+        renderer.close()
     return row
 
 

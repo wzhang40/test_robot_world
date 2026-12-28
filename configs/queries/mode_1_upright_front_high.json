@@ -1,0 +1,7 @@
+{
+  "name": "mode_1_upright_front_high",
+  "description": "Single non-rotating moving mode along bolted principal-inertia axes (+e3 up, +e1 forward, high CoM band) with 100% of GPU worlds dedicated to this 1 mode.",
+  "modes": [
+    {"name": "00_up_e3p_fwd_e1p_high", "up": "+e3", "forward": "+e1", "spin": "none", "height": "high"}
+  ]
+}
