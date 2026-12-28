@@ -1,9 +1,9 @@
 """Minimal, Self-Contained, Portable & 100% Body-General `SE(3)` Mode Discovery (`queries/minimal_se3_modes.py`).
 
 Design Principles:
-  1. Zero Hard Tube / Zero Warp Bubble / Zero Virtual Inputs (`xfrc_applied === 0` everywhere):
-     - Reward is simply: stay inside the requested kinematic cell `(up, forward, spin, height)` and maximize speed
-       along the travel direction (+ active spin around the requested axis for spinning modes).
+  1. Zero Hard Tube / Zero Warp Bubble / Zero Virtual Inputs / Zero Magic Reward Weights (`xfrc_applied === 0` everywhere):
+     - Pure first-principles objective: `r = (max(0, v_par) / v0) * gate` (`r_fall = 0`, zero alive constant, zero fall penalty,
+       zero teacher BC buffer — pure on-policy PPO where expected return equals discounted distance traveled in-niche).
      - Observations use ONLY real onboard proprioception/tactile sensors + 13 dimensionless body-frame vectors:
        `[base_obs, g_body (3), u_body (3), v_body / v0 (3), tanh(0.5 * omega_body * tau0) (3), h / L (1)]`.
   2. 100% Body-, Scale- & Symmetry-Blind (`AGENTS.md` Checklist A):
@@ -45,7 +45,7 @@ import warp as wp
 
 from core.axes_and_biology import BoltedLocalInertiaBasis, derive_bolted_local_inertia_basis
 from core.blind_env import BlindRobotEnv
-from core.kinematics import introspect_morphology, make_spline_basis, shift_spline_knots_batch
+from core.kinematics import introspect_morphology
 from core.universal_gpu_env import UniversalMjWarpEnv
 
 _STOP_REQUESTED = False
@@ -517,7 +517,6 @@ def compute_direct_mode_reward_gpu(
     vcom_now: torch.Tensor,
     Rb_now: torch.Tensor,
     omega_b_tau0: torch.Tensor,
-    du_sq: torch.Tensor,
     power_norm: torch.Tensor,
     n0_t: torch.Tensor,
     u_front_env: torch.Tensor,
@@ -532,9 +531,8 @@ def compute_direct_mode_reward_gpu(
     h_scale_env: torch.Tensor,
     v0: float,
     cot_weight: float = 0.0,
-    pure_v_gate: bool = True,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Unified tube-free `192`-mode reward: stay in `(up, forward, spin, height)` cell & move as fast as possible!"""
+    """Pure first-principles `192`-mode reward: `r = (max(0, v_par) / v0) * niche_gate` (`r_fall = 0`)."""
     h_now = (com_now * n0_t).sum(dim=-1)
     hsc = torch.clamp(h_scale_env, min=1e-4)
     h_def = torch.clamp((h_min_env - h_now) / hsc, min=0.0) + torch.clamp((h_now - h_max_env) / hsc, min=0.0)
@@ -550,11 +548,10 @@ def compute_direct_mode_reward_gpu(
     om_mag = torch.linalg.norm(omega_b_tau0, dim=-1)
     sp_exc = torch.clamp(om_mag - 2.60, min=0.0)
     gate_att = torch.exp(-4.5 * (up_def * up_def + 2.2 * h_def * h_def + 0.65 * fw_def * fw_def + 0.45 * sp_exc * sp_exc))
-    pen_att = 0.55 * (up_def * up_def + 2.0 * h_def * h_def + 0.50 * fw_def * fw_def) + 0.15 * sp_exc * sp_exc
     out_att = (up_dot < 0.32) | (fw_dot < -0.15) | collapsed_h
 
     # 2) All 3 orthogonal spin families (`right_{fwd,bwd}`, `up_{ccw,cw}`, `front_{ccw,cw}`):
-    #    Signed invariant axis `(R_b b_lock) . w_lock >= cos(44 deg)` + strictly positive unidirectional `omega_par > 0`!
+    #    Signed invariant axis `(R_b b_lock) . w_lock >= cos(44 deg)` + strictly positive unidirectional `omega_par > 0`
     b_lock_w = torch.matmul(Rb_now, b_lock_env.unsqueeze(-1)).squeeze(-1)
     ax_dot = (b_lock_w * w_lock_env).sum(dim=-1)
     ax_def = torch.clamp(0.719 - ax_dot, min=0.0)
@@ -564,43 +561,19 @@ def compute_direct_mode_reward_gpu(
     om_perp = torch.sqrt(torch.clamp((omega_b_tau0 * omega_b_tau0).sum(dim=-1) - om_par * om_par, min=0.0))
     perp_exc = torch.clamp(om_perp - 0.55 * torch.clamp(om_par, min=0.0) - 1.85, min=0.0)
     spin_drive = torch.clamp(om_par / 0.70, min=0.0, max=1.0)
-
-    # Zero floor at `om_par <= 0` + steep reverse-rotation penalty so `+15/-15 deg` rocking has strictly negative return
     gate_sp = torch.exp(-5.0 * (ax_def * ax_def + 1.6 * h_def * h_def) - 1.0 * (perp_exc * perp_exc)) * spin_drive
-    pen_sp = (
-        0.70 * (ax_def * ax_def + 1.6 * h_def * h_def)
-        + 0.20 * (perp_exc * perp_exc)
-        + 0.85 * torch.clamp(0.40 - om_par, min=0.0)
-        + 0.85 * torch.clamp(-om_par, min=0.0)
-    )
     out_sp = (ax_dot < 0.32) | collapsed_h
 
     niche_gate = torch.where(is_spin_env, gate_sp, gate_att)
-    niche_pen = torch.where(is_spin_env, pen_sp, pen_att)
     out_niche = torch.where(is_spin_env, out_sp, out_att)
 
-    # 3) Forward velocity drive (`xfrc === 0`, unbounded speed ceiling):
+    # 3) Pure displacement-rate objective (`xfrc === 0`, 0 alive bonus, 0 fall cliff, 0 additive shaping):
     vcom_h = vcom_now - (vcom_now * n0_t).sum(dim=-1, keepdim=True) * n0_t
     v_par = (vcom_h * u_front_env).sum(dim=-1)
-    v0_s = max(v0, 1e-4)
-
-    if pure_v_gate:
-        # Pure magic-number-free objective: `r = (max(0, v_par) / v0) * gate` (0 alive bonus, 0 fall cliff, 0 additive shaping)
-        r_pure = torch.clamp(v_par / v0_s, min=0.0) * niche_gate
-        if cot_weight > 0.0:
-            r_pure = r_pure - float(cot_weight) * power_norm
-        return r_pure, niche_gate, out_niche
-
-    v_lat_sq = torch.clamp((vcom_h * vcom_h).sum(dim=-1) - v_par * v_par, min=0.0)
-    r_lin = 0.25 + 0.85 * (v_par / v0_s)
-    v_synergy = torch.clamp(v_par / (0.15 * v0_s), min=0.25, max=1.0)
-    r_rot = 0.22 + 0.95 * (v_par / v0_s) + 0.14 * torch.clamp(om_par, min=0.0, max=2.2) * v_synergy
-    r_drive = torch.where(is_spin_env, r_rot, r_lin)
-
-    r_pos = torch.clamp(r_drive, min=0.0) * niche_gate + torch.clamp(r_drive, max=0.0)
-    r_drift_pen = 0.08 * (v_lat_sq / (v0_s * v0_s))
-    r_effort = 0.010 * du_sq + (float(cot_weight) * power_norm if cot_weight > 0.0 else 0.0)
-    return r_pos - niche_pen - r_drift_pen - r_effort, niche_gate, out_niche
+    rew = torch.clamp(v_par / max(v0, 1e-4), min=0.0) * niche_gate
+    if cot_weight > 0.0:
+        rew = rew - float(cot_weight) * power_norm
+    return rew, niche_gate, out_niche
 
 
 # ---------------------------------------------------------------------------
@@ -797,7 +770,7 @@ def train_mode_chunk(
     h_max_e = _mk_t("h_max_m")
     h_scale_e = _mk_t("h_scale_m")
 
-    max_pool, max_exp, max_phase = 64, 2048, 4
+    max_pool, max_phase = 64, 4
     pool_q = torch.zeros((Kc, max_pool, cpu_ref.model.nq), dtype=torch.float32, device=device)
     pool_v = torch.zeros((Kc, max_pool, cpu_ref.model.nv), dtype=torch.float32, device=device)
     pool_a = torch.zeros((Kc, max_pool, act_dim), dtype=torch.float32, device=device)
@@ -810,20 +783,12 @@ def train_mode_chunk(
         phase_len[i] = len(ps_l)
         phase_q[i, : len(ps_l)] = torch.as_tensor(np.stack(ps_l), dtype=torch.float32, device=device)
 
-    exp_obs = torch.zeros((Kc, max_exp, obs_dim), dtype=torch.float32, device=device)
-    exp_act = torch.zeros((Kc, max_exp, act_dim), dtype=torch.float32, device=device)
-    exp_len = torch.zeros(Kc, dtype=torch.long, device=device)
-    exp_ptr = [0 for _ in range(Kc)]
-
-    def _sync_pools() -> None:
-        for i in range(Kc):
-            pk = pools[i][:max_pool]
-            pool_len[i] = len(pk)
-            pool_q[i, : len(pk)] = torch.as_tensor(np.stack([x[0] for x in pk]), dtype=torch.float32, device=device)
-            pool_v[i, : len(pk)] = torch.as_tensor(np.stack([x[1] for x in pk]), dtype=torch.float32, device=device)
-            pool_a[i, : len(pk)] = torch.as_tensor(np.stack([x[2] for x in pk]), dtype=torch.float32, device=device)
-
-    _sync_pools()
+    for i in range(Kc):
+        pk = pools[i][:max_pool]
+        pool_len[i] = len(pk)
+        pool_q[i, : len(pk)] = torch.as_tensor(np.stack([x[0] for x in pk]), dtype=torch.float32, device=device)
+        pool_v[i, : len(pk)] = torch.as_tensor(np.stack([x[1] for x in pk]), dtype=torch.float32, device=device)
+        pool_a[i, : len(pk)] = torch.as_tensor(np.stack([x[2] for x in pk]), dtype=torch.float32, device=device)
 
     def _com_gpu() -> torch.Tensor:
         return (torch.nan_to_num(xipos_g[:, b_ids_g, :], nan=0.0) * b_mass_g).sum(dim=1)
@@ -841,7 +806,6 @@ def train_mode_chunk(
         lns = pool_len[ks]
         plns = phase_len[ks]
         u_r = torch.rand(cnt, device=device)
-        # Spawn mix: `slot 0` rest launch + multi-phase static seeds (for 360-deg spin modes) + dynamic cyclic pool!
         use_dyn = (lns > 1) & (u_r < 0.45)
         use_ph = (~use_dyn) & (plns > 1) & (u_r < 0.72)
         r_slot = 1 + (torch.randint(0, max_pool, (cnt,), device=device) % torch.clamp(lns - 1, min=1))
@@ -857,203 +821,12 @@ def train_mode_chunk(
         gpu_env.branch_from_snapshots(w_ids, q_sp, v_sp, a_sp, q_jitter=0.012, v_jitter=0.025)
         return _com_gpu()[w_ids], basis.body_rot_world_gpu(gpu_env, R_b2c_g)[w_ids]
 
-    @torch.no_grad()
-    def _run_gpu_mjpc_teacher(upd_tag: int) -> None:
-        """Pure-GPU Multi-Step Spline Lookahead Teacher (`< 2.5s`, zero external forces)."""
-        S_cand = 64
-        if M_hw % S_cand != 0:
-            return
-        t0 = time.perf_counter()
-        R_per = M_hw // S_cand
-        M_roots = Kc * R_per
-        H_t, K_kn, rep_ev = 24, 6, 3
-        B_bas = make_spline_basis(H_t, K_kn, device)
-        B_pinv = torch.linalg.pinv(B_bas)
-        w_h = [float(0.40 + 0.60 * (((h + 1) / float(H_t)) ** 2)) for h in range(H_t)]
-        ids_all = torch.arange(N_hw, dtype=torch.long, device=device)
-        root_ids = torch.arange(0, N_hw, S_cand, dtype=torch.long, device=device)
-        r_ks = torch.arange(Kc, dtype=torch.long, device=device).repeat_interleave(R_per)
-
-        # Initialize `M_roots` (`35%` `slot 0`, `25%` static phase seeds, `40%` discovered dynamic states)
-        lns_r = pool_len[r_ks]
-        plns_r = phase_len[r_ks]
-        sub_idx = torch.arange(M_roots, device=device) % R_per
-        use_d = (lns_r > 1) & (sub_idx >= int(0.60 * R_per))
-        use_p = (~use_d) & (plns_r > 1) & (sub_idx >= int(0.35 * R_per))
-        r_sl = torch.where(use_d, 1 + (torch.randint(0, max_pool, (M_roots,), device=device) % torch.clamp(lns_r - 1, min=1)), torch.zeros_like(sub_idx))
-        rq = pool_q[r_ks, r_sl].clone()
-        rv = pool_v[r_ks, r_sl].clone()
-        ra = pool_a[r_ks, r_sl].clone()
-        if bool(use_p.any()):
-            p_sl = sub_idx % plns_r
-            rq = torch.where(use_p.unsqueeze(-1), phase_q[r_ks, p_sl], rq)
-            rv = torch.where(use_p.unsqueeze(-1), torch.zeros_like(rv), rv)
-            ra = torch.where(use_p.unsqueeze(-1), torch.zeros_like(ra), ra)
-        U_inc = ra.unsqueeze(1).expand(M_roots, K_kn, act_dim).clone()
-
-        new_pairs = 0
-        if upd_tag > 0:
-            # Reset ring-buffer pointers on teacher refresh so early slow starter steps never anchor fast gaits down!
-            exp_len.zero_()
-            for i in range(Kc):
-                exp_ptr[i] = 0
-        ac.eval()
-        for rep_i in range(int(args.teacher_replans)):
-            q_rep = rq.repeat_interleave(S_cand, dim=0)
-            v_rep = rv.repeat_interleave(S_cand, dim=0)
-            a_rep = ra.repeat_interleave(S_cand, dim=0)
-
-            # Roll out current policy closed-loop to seed `U_pol`
-            gpu_env.branch_from_snapshots(ids_all, q_rep, v_rep, a_rep)
-            Rb_p = basis.body_rot_world_gpu(gpu_env, R_b2c_g)
-            pc = _com_gpu()
-            vc = torch.zeros_like(pc)
-            wb = torch.zeros((N_hw, 3), dtype=torch.float32, device=device)
-            pol_h = []
-            for _ in range(H_t):
-                ob_g, Rb_n = build_direct_obs_gpu(gpu_env, basis, R_b2c_g, n0_t, u_front_e, pc, vc, wb, L, v0)
-                wb = compute_omega_body_tau0_gpu(Rb_p, Rb_n, dt, tau0)
-                Rb_p = Rb_n
-                u_p = ac.act_deterministic(ob_g.view(Kc, M_hw, obs_dim)).reshape(N_hw, act_dim)
-                pol_h.append(u_p[root_ids])
-                pc_old = pc
-                gpu_env.step(u_p, apply_sensor_noise=False)
-                pc = _com_gpu()
-                vc = (pc - pc_old) / dt
-            U_pol = torch.clamp(torch.einsum("kh,mha->mka", B_pinv, torch.stack(pol_h, dim=1)), -1.0, 1.0)
-
-            for pass_i, sig in enumerate((0.55, 0.20)):
-                gpu_env.branch_from_snapshots(ids_all, q_rep, v_rep, a_rep)
-                base_u = U_inc.unsqueeze(1).expand(M_roots, S_cand, K_kn, act_dim).clone()
-                if pass_i == 0:
-                    base_u[:, S_cand // 2 :] = U_pol.unsqueeze(1)
-                U_cand = torch.clamp(base_u + sig * torch.randn_like(base_u), -1.0, 1.0)
-                U_cand[:, 0], U_cand[:, 1] = U_inc, U_pol
-                acts = torch.einsum("hk,mska->msha", B_bas, U_cand).reshape(N_hw, H_t, act_dim)
-
-                R_tot = torch.zeros(N_hw, dtype=torch.float32, device=device)
-                ever_bad = torch.zeros(N_hw, dtype=torch.bool, device=device)
-                prev_u = a_rep.clone()
-                Rb_p = basis.body_rot_world_gpu(gpu_env, R_b2c_g)
-                pc = _com_gpu()
-
-                for h in range(H_t):
-                    uh = acts[:, h, :]
-                    _, _, bad_h = gpu_env.step(uh, apply_sensor_noise=False)
-                    ever_bad = ever_bad | bad_h
-                    du_h = torch.mean((uh - prev_u) ** 2, dim=-1)
-                    prev_u = uh
-                    cn = _com_gpu()
-                    vc_h = (cn - pc) / dt
-                    pc = cn
-                    Rb_n = basis.body_rot_world_gpu(gpu_env, R_b2c_g)
-                    wb_h = compute_omega_body_tau0_gpu(Rb_p, Rb_n, dt, tau0)
-                    Rb_p = Rb_n
-                    sr, _, out_n = compute_direct_mode_reward_gpu(
-                        cn, vc_h, Rb_n, wb_h, du_h, _power_norm_gpu(), n0_t, u_front_e, is_spin_e,
-                        a_up_e, a_fwd_e, b_lock_e, w_lock_e, spin_sgn_e, h_min_e, h_max_e, h_scale_e, v0, args.cot_weight,
-                    )
-                    pen_out = 18.0 if h == (H_t - 1) else 3.5
-                    sr = torch.where(out_n, sr - pen_out, sr)
-                    R_tot = R_tot + torch.where(ever_bad, torch.full_like(sr, -100.0), w_h[h] * sr)
-
-                valid = (~ever_bad) & torch.isfinite(R_tot)
-                R_ms = torch.where(valid.view(M_roots, S_cand), R_tot.view(M_roots, S_cand), torch.full((M_roots, S_cand), -1e9, device=device))
-                best_s = torch.argmax(R_ms, dim=1)
-                U_best = U_cand[torch.arange(M_roots, device=device), best_s]
-                U_inc = torch.where(valid.view(M_roots, S_cand).any(dim=1).view(M_roots, 1, 1), U_best, U_pol)
-
-            # Advance `M_roots` on GPU by `rep_ev` winning actions & harvest niche-valid pairs!
-            act_win = torch.einsum("hk,mka->mha", B_bas[:rep_ev], U_inc)
-            U_inc = shift_spline_knots_batch(U_inc, rep_ev, H_t, K_kn, B_bas)
-            gpu_env.branch_from_snapshots(ids_all, rq.repeat_interleave(S_cand, dim=0), rv.repeat_interleave(S_cand, dim=0), ra.repeat_interleave(S_cand, dim=0))
-            Rb_p = basis.body_rot_world_gpu(gpu_env, R_b2c_g)
-            pc = _com_gpu()
-            vc = torch.zeros_like(pc)
-            wb = torch.zeros((N_hw, 3), dtype=torch.float32, device=device)
-
-            for si in range(rep_ev):
-                ob_g, Rb_n = build_direct_obs_gpu(gpu_env, basis, R_b2c_g, n0_t, u_front_e, pc, vc, wb, L, v0)
-                u_step = act_win[:, si, :].repeat_interleave(S_cand, dim=0)
-                pc_old = pc
-                _, _, bad_s = gpu_env.step(u_step, apply_sensor_noise=False)
-                pc = _com_gpu()
-                vc = (pc - pc_old) / dt
-                Rb_nx = basis.body_rot_world_gpu(gpu_env, R_b2c_g)
-                wb = compute_omega_body_tau0_gpu(Rb_n, Rb_nx, dt, tau0)
-                _, ng_s, out_s = compute_direct_mode_reward_gpu(
-                    pc, vc, Rb_nx, wb, torch.zeros(N_hw, device=device), torch.zeros(N_hw, device=device),
-                    n0_t, u_front_e, is_spin_e, a_up_e, a_fwd_e, b_lock_e, w_lock_e, spin_sgn_e,
-                    h_min_e, h_max_e, h_scale_e, v0, 0.0,
-                )
-                v_fwd_r = (vc[root_ids] * u_front_e[root_ids]).sum(dim=-1)
-                om_w_r = torch.matmul(Rb_nx[root_ids], wb[root_ids].unsqueeze(-1)).squeeze(-1)
-                om_par_r = spin_sgn_e[root_ids] * (om_w_r * w_lock_e[root_ids]).sum(dim=-1)
-                spin_ok_r = (~is_spin_e[root_ids]) | (om_par_r >= 0.35)
-                good_r = (~bad_s[root_ids]) & (~out_s[root_ids]) & (ng_s[root_ids] >= 0.45) & (v_fwd_r >= 0.03 * v0) & spin_ok_r
-                ob_r = ob_g[root_ids]
-                for mr in torch.where(good_r)[0].tolist():
-                    ki_m = int(r_ks[mr].item())
-                    sl_e = exp_ptr[ki_m] % max_exp
-                    exp_obs[ki_m, sl_e] = ob_r[mr]
-                    exp_act[ki_m, sl_e] = act_win[mr, si]
-                    exp_ptr[ki_m] += 1
-                    exp_len[ki_m] = min(max_exp, exp_ptr[ki_m])
-                    new_pairs += 1
-                    if rep_i >= 3 and si == rep_ev - 1:
-                        qs_c = gpu_env.qpos[root_ids[mr]].detach().cpu().numpy().copy()
-                        if cpu_ref._root_freejoint_name:
-                            qs_c[root_qadr : root_qadr + 2] = 0.0
-                        vs_c = gpu_env.qvel[root_ids[mr]].detach().cpu().numpy().copy()
-                        as_c = gpu_env.smoothed_action[root_ids[mr]].detach().cpu().numpy().copy()
-                        if len(pools[ki_m]) < max_pool:
-                            pools[ki_m].append((qs_c, vs_c, as_c))
-                        else:
-                            pools[ki_m][1 + (exp_ptr[ki_m] % (max_pool - 1))] = (qs_c, vs_c, as_c)
-
-            rq = gpu_env.qpos[root_ids].clone()
-            rv = gpu_env.qvel[root_ids].clone()
-            ra = gpu_env.smoothed_action[root_ids].clone()
-            dead_r = ~torch.isfinite(rq).all(dim=-1) | (rq.abs().max(dim=-1).values > 100.0)
-            if bool(dead_r.any()):
-                di = torch.where(dead_r)[0]
-                rq[di], rv[di], ra[di] = pool_q[r_ks[di], 0], pool_v[r_ks[di], 0], pool_a[r_ks[di], 0]
-
-        _sync_pools()
-        valid_ks = [i for i in range(Kc) if int(exp_len[i].item()) >= 16]
-        if valid_ks:
-            with torch.enable_grad():
-                ac.train()
-                if upd_tag == 0:
-                    for i in valid_ks:
-                        ln_i = int(exp_len[i].item())
-                        ac.obs_mean[i : i + 1].copy_(exp_obs[i : i + 1, :ln_i].mean(dim=1, keepdim=True))
-                        ac.obs_var[i : i + 1].copy_(exp_obs[i : i + 1, :ln_i].var(dim=1, unbiased=False, keepdim=True) + 1e-2)
-                mask_t = torch.tensor([1.0 if i in valid_ks else 0.0 for i in range(Kc)], device=device).view(Kc, 1, 1)
-                n_bc = 150 if upd_tag == 0 else 36
-                for _ in range(n_bc):
-                    ob_l, ac_l = [], []
-                    for i in range(Kc):
-                        ridx = torch.randint(0, max(int(exp_len[i].item()), 1), (256,), device=device)
-                        ob_l.append(exp_obs[i, ridx])
-                        ac_l.append(exp_act[i, ridx])
-                    pred = ac.act_deterministic(torch.stack(ob_l))
-                    loss_bc = 0.80 * torch.sum(mask_t * ((pred - torch.stack(ac_l)) ** 2)) / max(float(len(valid_ks) * 256 * act_dim), 1.0)
-                    opt.zero_grad()
-                    loss_bc.backward()
-                    nn.utils.clip_grad_norm_(ac.parameters(), 0.75)
-                    opt.step()
-        log(f"  [GPU MJPC Teacher Upd {upd_tag:03d}] valid_modes={len(valid_ks)}/{Kc} | +pairs={new_pairs} | {time.perf_counter()-t0:.1f}s")
-
     ids_all = torch.arange(N_hw, dtype=torch.long, device=device)
-    use_pure_v = (str(getattr(args, "reward_mode", "pure_v_gate")) == "pure_v_gate")
     if start_upd == 1:
         c0_t, _ = _spawn(ids_all)
         with torch.no_grad():
             ob0, _ = build_direct_obs_gpu(gpu_env, basis, R_b2c_g, n0_t, u_front_e, c0_t, torch.zeros_like(c0_t), torch.zeros_like(c0_t), L, v0)
             ac.update_obs_stats(ob0.view(Kc, M_hw, obs_dim))
-        if int(args.teacher_every) > 0:
-            _run_gpu_mjpc_teacher(0)
 
     # Persistent rollout state across each of the `n_acc` sub-batches
     sub_states: list[dict[str, torch.Tensor]] = []
@@ -1067,7 +840,6 @@ def train_mode_chunk(
             "Rb_prev": Rb_s.clone(),
             "vcom": torch.zeros_like(c_s),
             "wb": torch.zeros_like(c_s),
-            "prev_u": gpu_env.smoothed_action.clone(),
             "out_streak": torch.zeros(N_hw, dtype=torch.long, device=device),
             "spin_credit": torch.full((N_hw,), 1.05, dtype=torch.float32, device=device),
             "timer": ((torch.arange(N_hw, dtype=torch.long, device=device) + sub_i * 17) * 37) % 500,
@@ -1086,16 +858,13 @@ def train_mode_chunk(
             break
         t_u0 = time.perf_counter()
 
-        if int(args.teacher_every) > 0 and upd > 1 and (upd - 1) % int(args.teacher_every) == 0:
-            _run_gpu_mjpc_teacher(upd - 1)
-
         all_obs_l, all_araw_l, all_logp_l, all_adv_l, all_ret_l, all_val_l = [], [], [], [], [], []
         v_fwd_acc = torch.zeros(Kc, dtype=torch.float32, device=device)
 
         with torch.no_grad():
             for sub_i in range(n_acc):
                 st = sub_states[sub_i]
-                if n_acc > 1 or (int(args.teacher_every) > 0 and upd > 1 and (upd - 1) % int(args.teacher_every) == 0):
+                if n_acc > 1:
                     gpu_env.branch_from_snapshots(ids_all, st["q"], st["v"], st["a"])
 
                 # Keep horizontal `(x, y)` within `[-45, +45] m` so `UniversalMjWarpEnv`'s `|qpos| < 250 m` guard never trips!
@@ -1127,8 +896,6 @@ def train_mode_chunk(
                     b_obs[t], b_araw[t], b_logp[t], b_val[t] = ob_k, act_r, lp, val
 
                     af = act_t.reshape(N_hw, act_dim)
-                    du_sq = torch.mean((af - st["prev_u"]) ** 2, dim=-1)
-                    st["prev_u"] = af.clone()
                     st["prev_c"] = c_now.clone()
                     st["Rb_prev"] = Rb_now.clone()
 
@@ -1139,9 +906,8 @@ def train_mode_chunk(
                     st["wb"] = compute_omega_body_tau0_gpu(st["Rb_prev"], Rb_nxt, dt, tau0)
 
                     rew, ng, out_n = compute_direct_mode_reward_gpu(
-                        c_nxt, st["vcom"], Rb_nxt, st["wb"], du_sq, _power_norm_gpu(), n0_t, u_front_e, is_spin_e,
+                        c_nxt, st["vcom"], Rb_nxt, st["wb"], _power_norm_gpu(), n0_t, u_front_e, is_spin_e,
                         a_up_e, a_fwd_e, b_lock_e, w_lock_e, spin_sgn_e, h_min_e, h_max_e, h_scale_e, v0, args.cot_weight,
-                        pure_v_gate=use_pure_v,
                     )
                     om_w_step = torch.matmul(Rb_nxt, st["wb"].unsqueeze(-1)).squeeze(-1)
                     om_par_step = spin_sgn_e * (om_w_step * w_lock_e).sum(dim=-1)
@@ -1151,8 +917,7 @@ def train_mode_chunk(
                     st["out_streak"] = torch.where(out_n, st["out_streak"] + 1, torch.zeros_like(st["out_streak"]))
                     collapsed = (st["out_streak"] >= niche_grace) | spin_stalled
                     failed = bad | collapsed
-                    fall_r = 0.0 if use_pure_v else -25.0
-                    rew = torch.where(failed, torch.full_like(rew, fall_r), rew)
+                    rew = torch.where(failed, torch.zeros_like(rew), rew)
 
                     st["timer"] += 1
                     tout = (st["timer"] >= 500) & (~failed)
@@ -1172,7 +937,6 @@ def train_mode_chunk(
                         cs, Rbs = _spawn(di)
                         st["prev_c"][di], st["Rb_prev"][di] = cs, Rbs
                         st["vcom"][di], st["wb"][di] = 0.0, 0.0
-                        st["prev_u"][di] = gpu_env.smoothed_action[di]
                         st["out_streak"][di], st["timer"][di] = 0, 0
                         st["spin_credit"][di] = 1.05
 
@@ -1210,9 +974,6 @@ def train_mode_chunk(
         f_adv = (f_adv - f_adv.mean(dim=1, keepdim=True)) / (f_adv.std(dim=1, keepdim=True) + 1e-5)
         v_scale = 1.0 / (f_ret.var(dim=1, keepdim=True) + 1.0)
         pg_coef = 0.0 if (upd <= 3 and start_upd == 1) else 1.0
-        w_exp = 0.35 * (0.975 ** upd)
-        has_exp_m = (exp_len >= 16).float().view(Kc, 1, 1)
-        any_exp = bool((exp_len >= 16).any().item())
 
         ac.train()
         for _ in range(4):
@@ -1231,15 +992,6 @@ def train_mode_chunk(
                 vc_l = mb_ov + torch.clamp(nv - mb_ov, -clip_eps, clip_eps)
                 vl = 0.5 * (v_scale * torch.max((nv - mb_ret) ** 2, (vc_l - mb_ret) ** 2)).mean()
                 loss = pg_coef * (pg - 0.0025 * ent.mean()) + 0.5 * vl
-
-                if any_exp:
-                    eo_l, ea_l = [], []
-                    for i in range(Kc):
-                        ri = torch.randint(0, max(int(exp_len[i].item()), 1), (192,), device=device)
-                        eo_l.append(exp_obs[i, ri])
-                        ea_l.append(exp_act[i, ri])
-                    ep = ac.act_deterministic(torch.stack(eo_l))
-                    loss = loss + w_exp * torch.sum(has_exp_m * ((ep - torch.stack(ea_l)) ** 2)) / torch.clamp(has_exp_m.sum() * 192.0 * act_dim, min=1.0)
 
                 opt.zero_grad()
                 loss.backward()
@@ -1409,11 +1161,8 @@ def main() -> None:
     ap.add_argument("--parallel-modes", type=int, default=6, help="Max modes trained simultaneously per chunk (math stays invariant)")
     ap.add_argument("--algo-envs-per-mode", type=int, default=1344, help="Fixed algorithmic rollout envs per mode")
     ap.add_argument("--rollout-steps", type=int, default=64)
-    ap.add_argument("--updates", type=int, default=300)
+    ap.add_argument("--updates", type=int, default=600)
     ap.add_argument("--niche-reset-ticks", type=int, default=10)
-    ap.add_argument("--teacher-every", type=int, default=0, help="Pure-GPU MJPC spline teacher interval (0=pure PPO, default)")
-    ap.add_argument("--teacher-replans", type=int, default=16)
-    ap.add_argument("--reward-mode", choices=["pure_v_gate", "shaped_v1"], default="pure_v_gate", help="pure_v_gate: r = max(0, v/v0)*gate with 0 fall penalty")
     ap.add_argument("--eval-every", type=int, default=60)
     ap.add_argument("--verify-ticks", type=int, default=750, help="30.0s authoritative fp64 CPU free-floor verification")
     ap.add_argument("--cot-weight", type=float, default=0.0, help="Optional mechanical power CoT weight (default 0.0)")
