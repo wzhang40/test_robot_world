@@ -1,8 +1,13 @@
 # Project Outline: Universal Capability Discovery & Closed-Loop Mastery
 
-## 1. Long-Term Goal
+## 1. Long-Term Goal & 3-Stage North-Star Vision
 
-Given **any robot body** (an arbitrary kinematic/dynamic model with local dimensions, masses, sensors, joint ranges, actuator force/torque limits, and local pain/fatigue limits) and **any locally-smooth world** (flat ground, stepped obstacles, slopes, low/high/non-uniform gravity, or `0-g`), **automatically discover and master what the body can physically do in that world** — without task-specific rewards, body-part priors, or human motion capture.
+Given **any robot body** (an arbitrary kinematic/dynamic model with local dimensions, masses, sensors, joint ranges, actuator force/torque limits, and local pain/fatigue limits) and **any locally-smooth world** (flat ground, stepped obstacles, slopes, low/high/non-uniform gravity, or `0-g`), **automatically discover, unify, and generalize what the body can physically do in that world** — without body-part priors or human motion capture.
+
+> **Why We Train Constrained Specialists First (See [CAPABILITY_TAXONOMY_AND_VISION.md](CAPABILITY_TAXONOMY_AND_VISION.md)):**
+> 1. **Stage 1 — Systematic Mechanical Auxiliary Grid (*Proving Feasibility & Example Trajectories*):** Unconstrained RL easily settles into tiny variations on the floor; partitioning universal 3D multi-body mechanics into constrained auxiliary tasks forces exploration across large physical barriers. Each specialist mastering a constrained cell proves feasibility and provides verified demonstration trajectories.
+> 2. **Stage 2 — Unified Multi-Skill Controller & Smooth Transitions (*Immortality*):** Distill/compose all feasible specialists + transitions (`Task A <-> Ready <-> Task B` and fall/perturbation recovery) into **one unified `60 FPS` controller** that can perform every skill and switch smoothly and robustly between them.
+> 3. **Stage 3 — Generalization & Invention of Unseen Skills (*True Goal*):** Use the unified motor representation learned across the flat-ground mechanical basis to **generalize to unseen tasks/terrains** and **invent/recombine new movements not explicitly trained on** — ultimately automating the exploration of new mechanical subspaces itself.
 
 Specifically, the general algorithm should naturally discover, organize, and distill into a fast (`60 FPS` real-time) closed-loop controller:
 1. **Viable Equilibrium & High-Empowerment Ready Stances (`v ≈ 0, ω ≈ 0`):** Postures the body can hold sustainably without external force (`F_ext === 0`), ranked by reachability/empowerment and robustness to noise and external attacks across noise regimes (calm precision stances vs. braced storm postures).

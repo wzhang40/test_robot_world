@@ -1,6 +1,6 @@
 # Research Idea Tree & Experiment Backlog (BFS / DFS Map)
 
-> **Purpose:** Persistent tree of all active, queued, and parked ideas across conversations and context compactions so delayed branches are never forgotten. Updated whenever a branch completes, splits, or is reprioritized.
+> **Purpose:** Persistent tree of all active, queued, and parked ideas across conversations and context compactions so delayed branches are never forgotten. Updated whenever a branch completes, splits, or is reprioritized. See [CAPABILITY_TAXONOMY_AND_VISION.md](CAPABILITY_TAXONOMY_AND_VISION.md) for the **3-Stage North-Star Vision** (`Constrained Feasibility Specialists -> Unified Smooth-Transition Controller -> Generalization & Invention of Unseen Skills`) and the master `5`-Family Physical Capability Checklist.
 
 ---
 

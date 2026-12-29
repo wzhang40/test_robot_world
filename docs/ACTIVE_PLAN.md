@@ -45,17 +45,23 @@ From our last three experiments, we learned three crisp facts:
 
 ---
 
-## Step 2 — Full `6`-Jump Pure-Physics Run With Cleaned `pink` (+ Cross-Body Check)
+## Step 2 — Full `6`-Jump Pure-Physics Run With Cleaned `pink` + Constrained Athletic/Acrobatic Jumps
 
-*(Executed only after Step 1C passes!)*
-1. Run all `6` pure-physics jump objectives to `1,000` updates on `humanoid_neck` with cleaned `pink` to compare 1-to-1 against the `1,000`-update `white` baseline (`1.388 m` highest point, `1.045 m` CoM, `0.915 m` clearance, `0.672 s` air time, `1.680 m` air CoM, `1.811 m` contact chasm) — visually checking whether `01_highest_point` now discovers the `1.69+ m` plyometric squat-jump + overhead reach and whether `05/06` discover multi-step sprint run-ups.
-2. Run a short cross-body verification (`scorpion_quad`, `triped_alien`, `rover_open`) with zero code edits to confirm body-blind jump generality (including honest behavior on a wheeled car).
+*(See [CAPABILITY_TAXONOMY_AND_VISION.md](CAPABILITY_TAXONOMY_AND_VISION.md) Family 3; executed only after Step 1C passes!)*
+1. **Unconstrained `6`-Jump `1,000`-Update `pink` Run:** Run all `6` pure-physics jump objectives to `1,000` updates on `humanoid_neck` with cleaned `pink` to compare 1-to-1 against the `1,000`-update `white` baseline (`1.388 m` highest point, `1.045 m` CoM, `0.915 m` clearance, `0.672 s` air time, `1.680 m` air CoM, `1.811 m` contact chasm).
+2. **Constrained Jump & Aerial Acrobatics Grid (Family 3.1–3.5):** Add body-blind jump query constraints (`Standing-Box vs. Sprint Run-Up`, `Stick-the-Landing`, `Aerial Winding 0° vs. ±360° Pitch/Roll/Yaw Flips & Twists`, `Tucked vs. Layout`, and `Supine Kip-Up`) to force genuine standing vertical/broad jumps with clean landings, running long jumps, and true airborne backflips/frontflips landing on support limbs.
+3. **Cross-Body Generality Check:** Run a short cross-body verification (`scorpion_quad`, `triped_alien`, `rover_open`) with zero code edits.
 
 ---
 
-## Step 3 — Zero-Human-Prior Locomotion via Self-Discovered `F_ext === 0` Equilibria
+## Step 3 — Two Distinct Modes for Postures, Ready States & Recovery (`No-Cheat Benchmark` vs. `Composable Controller`)
 
-*(Executed after Step 2, or swapped with Step 2 if prioritized by user.)*
-- **Why:** Fixes Acid Test B's `98%` floor gravity trap (`0.4 s` fall in a `20 s` episode) **without** human-named `SE(3)` boxes.
-- **How:** Take the body's self-discovered `Hang-and-Stand` (`F_ext === 0`) balanced equilibria `(q_k*, R_k*, h_k*)`, anchor branch `k` to equilibrium `k`'s neighborhood (resetting if the body collapses out of `(R_k*, h_k*)`'s basin), and run `domino` / `pink` maximizing `r = max(0, v_par) / v_0`.
-- **Verification:** Visually verify on `humanoid_neck` (does it automatically discover `4+ m/s` upright running alongside crawling/scooting without human `SE(3)` queries?) and `rover_open` (anchors only on upright 4-wheel equilibrium, never upside-down).
+1. **Never use heuristic "fall = early reset" on unconstrained tasks (`jumps` or unconstrained `max v`):**
+   - On a body without sink states (single SCC, e.g. humanoid), **no low pose is a guaranteed fail** — a deep drop (`z_CoM ~ 0.35 m` at `t = 0.6 s` in `02_highest_com`) or floor touch can be **wind-up preparation** for a larger jump or handspring.
+   - Only terminate unconstrained episodes on **fixed horizon `t = T_ep`** or numerical `NaN`; the learned critic $V(s)$ naturally distinguishes a true dead sink (e.g. upside-down car: $V(s_{\text{roof}}) \to 0$) from a productive wind-up ($V(s_{\text{crouch}}) \gg 0$). *(Early posture reset is used **only** when the user explicitly requests a constrained posture query.)*
+2. **Separate `Zero-Force Equilibria` (`Hang -> F_ext === 0`) from `Ready Family` (`Empowerment-Filtered`):**
+   - `"Stand"` has no body-general meaning; `Hang -> F_ext === 0` finds **Zero-Force Static Equilibria** (which includes zero-empowerment sinks like an upside-down car on its roof).
+   - Filtering/ranking those equilibria by short-horizon **intrinsic empowerment** (`core/standby_empowerment.py`: $\frac{1}{2}\log_2\det\text{Cov}(\Delta \mathbf{c}, \text{Reach})$ over `~2 tau_0` spline bursts) rejects dead sinks (`~0 bits` on a flipped car) and selects genuine high-controllability **Ready hubs** in the reachable component.
+3. **Keep Solver Benchmarking Unbiased vs. Controller Deployment Immortal:**
+   - **Benchmark mode:** Raw `qpos0` + **random weight init** (zero initialization bias when testing optimization/exploration algorithms).
+   - **Controller / Discovery mode:** Self-discover high-empowerment Ready state(s) $s_{\text{ready}}^*$ in the reachable SCC + a dedicated recovery/transition policy $\pi_{\text{recover}}(s \to s_{\text{ready}}^*)$ (kept modular or co-trained so task fine-tuning does not overwrite recovery via catastrophic forgetting), enabling `Task A -> Ready -> Task B` switching and `60 FPS` fall recovery.
