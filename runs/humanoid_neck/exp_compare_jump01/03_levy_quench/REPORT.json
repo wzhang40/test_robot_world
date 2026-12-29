@@ -1,0 +1,33 @@
+{
+  "solver": "modular_jumps_v1",
+  "explorer": "levy_quench",
+  "robot": "humanoid_neck",
+  "update": 250,
+  "elapsed_wall_s": 1335.7,
+  "L_span_m": 1.197,
+  "v0_mps": 3.4268,
+  "tau0_s": 0.3493,
+  "episode_s": 8.0,
+  "init_z_max_m": 1.1419,
+  "init_z_com_m": 0.5983,
+  "init_z_min_m": 0.0,
+  "summaries": [
+    {
+      "mode_id": 0,
+      "name": "b00_01_highest_point",
+      "objective_id": 0,
+      "description": "Highest highest point max_t z_max(t)",
+      "primary_value": 1.1521,
+      "primary_unit": "m",
+      "max_z_max_m": 1.1521,
+      "gain_z_max_m": 0.0102,
+      "max_z_com_m": 0.6187,
+      "gain_z_com_m": 0.0204,
+      "max_z_min_m": 0.0007,
+      "longest_air_time_s": 0.008,
+      "farthest_air_com_m": 0.0085,
+      "farthest_contact_gap_m": 0.0,
+      "peak_time_s": 0.16
+    }
+  ]
+}

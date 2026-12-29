@@ -728,7 +728,9 @@ def main() -> None:
     if not args.random and Path(args.checkpoint).exists():
         ckpt = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
 
-    if ckpt is not None and ckpt.get("solver") == "minimal_se3_modes_v1":
+    if ckpt is not None and ckpt.get("solver") in (
+        "minimal_se3_modes_v1", "minimal_physics_jumps_v1", "modular_jumps_v1", "modular_locomotion_v1"
+    ):
         sys.argv = ["watch_minimal_modes.py", "--checkpoint", str(args.checkpoint)]
         if args.skill is not None:
             sys.argv += ["--mode", str(int(args.skill))]

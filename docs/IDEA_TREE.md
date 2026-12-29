@@ -51,22 +51,21 @@ ROOT: Given any body & world, discover and master sustainable capabilities (60 F
  │    └── 2.3 [PARKED] Phase-3 True Physical Height-Bounded Hard Tubes (`highest_z <= H_max`, `highest_z >= H_min`)
  │             — revisit ONLY after unconstrained sustainable locomotion is mastered
  │
- ├── Branch 3 [Algorithmic Depth]: Search <-> RL Synergy & Non-ML Graph Mastery
- │    ├── 3.1 [PARKED — Use if 2.1 Plain PPO Hits Local Minimum] AlphaGo / Expert Iteration:
- │    │        Roll out `pi_theta(a_h | s_h)` closed-loop over `h = 0..H-1` + leaf value `+gamma^H V_phi(s_H)`,
- │    │        then refine `(pi_theta, V_phi)` on winning search rollouts
- │    ├── 3.2 [PARKED] Full-Posture `State A <-> State B` RL (`Any Zero-Force State <-> Ready` & `Nearby <-> Nearby`)
- │    │        conditioned on full target state `(CoM*, R*, q*)` instead of single geom `(g, p*)`
- │    └── 3.3 [PARKED] Pure Non-ML Dense-Hang Transition Atlas (no-release stiff pin `||F_pin|| -> 0`, graph APSP Ready selection,
- │             and phase-space `(q, qvel)` dynamic nodes)
+ ├── Branch 3 [Algorithmic Depth & Zero-Prior Exploration]: Search <-> RL Synergy, Scale-Free Craziness & Non-ML Graph Mastery
+ │    ├── 3.1 [PARKED] AlphaGo / Expert Iteration (`pi_theta` closed-loop rollout + leaf `V_phi`, refine on winners)
+ │    ├── 3.2 [PARKED] Full-Posture `State A <-> State B` RL conditioned on `(CoM*, R*, q*)`
+ │    ├── 3.3 [PARKED] Pure Non-ML Dense-Hang Transition Atlas (no-release stiff pin `||F_pin|| -> 0`, APSP Ready selection)
+ │    └── 3.4 [DONE] Modular Zero-Prior Scale-Free Exploration Suite (`queries/exploration_strategies.py` + `queries/ppo_solver.py` + `queries/run_modular.py`):
+ │             - Decoupled `TaskPlugin` (`task_physics_jumps.py`, `task_locomotion.py`) x `ExplorationController` (`white`, `pink_adaptive`, `rnd_pink`, `levy_quench`, `layer_craziness`, `domino_diverse`).
+ │             - **Acid Test A (`DONE`, `runs/humanoid_neck/exp_compare_jump01/`, `N = 1,344` worlds, `250` updates on `01_highest_point` tiptoe trap):** `white` froze at `1.180 m` until `Upd 920` (`1.388 m` at `Upd 1000`), whereas `pink_adaptive` (**`1.456 m`**), `domino_diverse` (**`1.449 m`** across `K = 4` distinct jump styles), `rnd_pink` (**`1.444 m`**), and `layer_craziness` (**`1.434 m`**) all broke `1.180 m` at **Update `30` (`30x` faster!)**; input-only `levy_quench` (`1.152 m`) proved input latent kicks require `1/f` motor pink noise or hidden-layer projection (`a_out` small-init diagnostic).
+ │             - **Acid Test B (`DONE`, `runs/humanoid_neck/exp_unconstrained_loco/`, `500` updates on zero-prior `max v` with `gate === 1.0`):** `domino_diverse` (`K = 6`, repelled `b04 = 1.159 m/s` peak / `1.056 m/s` final seated crab-scoot, `b01 = 0.759 m/s` crab-bridge walk, `b03 = 0.554 m/s` prone crawl vs. greedy `b00 = 0.00–0.435 m/s`) outperformed `layer_craziness` (`K = 4`, `0.725 m/s` peak / `0.298 m/s` final) and exposed why pure action/layer craziness without equilibrium resets stays at `z ~ 0.18 m`: gravity drops an untrained standing body in `0.4 s` (`10 / 500` ticks), putting `98%` of state visitation on the floor unless branches anchor around self-discovered `Hang-and-Stand` (`F_ext === 0`) equilibria `(R_0, h_0)`.
  │
- ├── Branch 4 [Control Completeness & Extremes]: `7x7` Isolated Controls, `60 / 192` Discrete Taxonomy, Pass-Through Gates & Tricks
+ ├── Branch 4 [Control Completeness & Extremes]: `7x7` Isolated Controls, `60 / 192` Discrete Taxonomy, Pure-Physics Jumps & Tricks
  │    ├── 4.1 [PARKED] Pure translation (`omega = 0`), pure 3-axis rotation (`v = 0`), `6x6` move+spin mixes, rapid stop to Ready
- │    ├── 4.1b [QUEUED] Discrete Chiral `60 -> 96 -> 192` Kinematic Taxonomy Atlas (Prune First, Master Populated Cells):
- │    │        - Relative to Global `(Front, Right, Up)` with asymmetric body cube: `24` zero-spin attitudes (`6 x 4`) + `3 x 12 = 36` single-axis global spins (`6` axis-faces x `{CW, CCW}`) = **`60` clean rigid modes** (`96` with `{High-I extended, Low-I tucked}` on `36` spins; `192` with `{High, Low}` CoM elevation)
- │    │        - Run fast `Hang-and-Stand` + `MJPC` physical feasibility screen first to prune empty/impossible cells (e.g. friction-opposing backspin ground roll or inverted car cells), plus auto-bucket all discovered trajectories into their `1-of-192` taxonomic cell
+ │    ├── 4.1b [QUEUED] Discrete Chiral `60 -> 96 -> 192` Kinematic Taxonomy Atlas (Prune First, Master Populated Cells)
  │    ├── 4.2 [PARKED] Pass-Through Target Gates (`A -> pass M non-stop -> B`) for sharp turns, agility & directional striking
- │    └── 4.3 [PARKED] Empirical single-axis & combined extremes (reported strictly after sustainable closed-loop mastery)
+ │    └── 4.3 [DONE (`6`-Jump Pure-Physics Baseline, `1000` Updates)] Body-Blind `250 Hz` Substep Pure-Physics Jump Discovery (`queries/minimal_physics_jumps.py`, `runs/humanoid_neck/minimal_physics_jumps_6/`):
+ │             - `fp64` CPU (`xfrc_applied === 0`, `0` tie-breakers): `01_highest_point = 1.388 m` (`1.456 m` in `250` upd with `pink_adaptive`), `02_highest_com = 1.045 m` (`1.059 m` peak, `+0.46 m` CoM rise via plyometric hop-squat-launch reaching `z_max = 1.692 m`!), `03_highest_lowest_point = 0.915 m` (`91.5 cm` horizontal mid-air tuck clearance), `04_longest_airborne_time = 0.672 s` (`0.676 s` peak), `05_farthest_airborne_com = 1.680 m` (`1.704 m` peak), `06_farthest_contact_gap = 1.811 m` (`1.51 L` true sandpit chasm with leg-tuck landing).
  │
  └── Branch 5 [Generality Proof]: Unmodified Transfer Across Morphologies, Gravities & `4,630x` Mass Scales
       └── 5.1 [DONE (Shaped+BC Baseline) -> QUEUED FOR PURE `max(0, v) * gate` RE-RUN IN `2.1g`] Unmodified `queries/minimal_se3_modes.py` mastered `33/36` humanoid modes (`Wave 1: 17/18`, `Wave 2: 16/18`), `scorpion_quad` (`4/6`, `2.35 m/s` tail-rotor tornado, `2.19 m/s` tail-somersaults, `1.41 m/s` inverted carapace gallop), `triped_alien` (`6/6` = `100%`, `11.79 rad/s` gyroscope dome spin, `1.01 m/s` inverted spire-down gallop), `snake` (`6/6` = `100%`, `1.25 m/s` S-wave, `0.81 m/s` sidewinding, `0.42 m/s` hoop somersaults), `rover_open` (`3/6`, honestly rejecting upside-down roof-driving & car somersaults), `humanoid_lunar_lowg` (`5/6` + `+25.84 m` aerial Gainer backflips, `2.72 m/s` lunar cartwheels), and `humanoid_titan_4m` (`4.0 m, 759 kg`, `4/6`, `3.14 m/s` front handsprings, `2.63 m/s` sprint); all queued in `Branch 2.1g` to be re-benchmarked under the cleaned pure `max(0, v) * gate` solver (`0` teacher BC, `0` `-25` fall cliff).

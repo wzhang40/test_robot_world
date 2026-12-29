@@ -67,6 +67,8 @@ Because this project is managed entirely through Gemini in Antigravity across lo
   - `core/natural_discovery_engine.py` — Unified resumable Discovery $\leftrightarrow$ Closed-Loop RL engine.
 - `queries/`
   - `queries/minimal_se3_modes.py` — **Primary minimal, self-contained, portable tube-free `192+` `SE(3)` mode discovery solver** (`~1,330` lines; pure `r = (max(0, v_par) / v_0) * gate`, `r_fall = 0`, `0` teacher BC buffer, `xfrc_applied === 0` everywhere, `100%` real onboard sensors, hardware-invariant `M_ALGO = 1,344, MBS = 1,024` across any GPU, optional `--cot-weight`).
+  - `queries/minimal_physics_jumps.py` — **Body-blind `250 Hz` substep pure-physics `6`-jump discovery solver** (`max z_max`, `max z_CoM`, `max z_min` floor clearance, `max t_air`, `max d_CoM_air`, and `max` post-landing sandpit contact gap; `0` tie-breakers, `< 1e-4` GPU/CPU substep parity, `~101k sps`).
+  - `queries/exploration_strategies.py`, `queries/ppo_solver.py`, `queries/task_physics_jumps.py`, `queries/task_locomotion.py`, `queries/run_modular.py` — **Modular `Task x Exploration x Body` discovery engine** supporting `white`, `pink_adaptive`, `rnd_pink`, `levy_quench`, `layer_craziness`, and `domino_diverse` across both jumps and unconstrained/queried locomotion.
   - `queries/catalog.py` — Body-blind movement query specs & archive selectors for clean isolated basics and extremes.
   - `queries/hard_tube_3L_core.py`, `queries/warp_bubble_islands_core.py`, `queries/train_se3_islands_warp_bubble.py` — Preserved Hard-Tube & Open-Front Warp-Bubble solvers (`Milestone v3`; superseded one-off research scripts archived under `archive/legacy_experiments/`).
 - `play/`

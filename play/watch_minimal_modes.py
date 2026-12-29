@@ -15,6 +15,7 @@ import math
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -48,8 +49,14 @@ def main() -> None:
 
     ck = torch.load(ckpt_p, map_location="cpu", weights_only=False)
     last_mtime = ckpt_p.stat().st_mtime
+    solver_name = str(ck.get("solver", ""))
+    is_jumps = solver_name in ("minimal_physics_jumps_v1", "modular_jumps_v1")
+    extra_obs_dim = int(ck.get("extra_obs_dim", 0))
+    hid_code_dim = int(ck.get("hidden_code_dim", 0))
     robot = str(ck["robot"])
     L, v0, tau0 = float(ck["L_span"]), float(ck["v0"]), float(ck["tau0"])
+    z_floor = float(ck.get("z_floor", 0.0))
+    ep_steps = int(ck.get("ep_steps", 200))
     modes = ck["modes"]
     pools = ck["state_pools"]
     K = len(modes)
@@ -59,7 +66,11 @@ def main() -> None:
     dt = float(env.model.opt.timestep * env.frame_skip)
     basis = derive_bolted_local_inertia_basis(env.model)
 
-    ac = MultiModeActorCritic(K, int(ck["obs_dim"]), int(ck["act_dim"]), hidden=int(ck.get("hidden", 384)))
+    if hid_code_dim > 0:
+        from queries.ppo_solver import ModularActorCritic
+        ac: Any = ModularActorCritic(K, int(ck["obs_dim"]), int(ck["act_dim"]), hidden=int(ck.get("hidden", 384)), hidden_code_dim=hid_code_dim)
+    else:
+        ac = MultiModeActorCritic(K, int(ck["obs_dim"]), int(ck["act_dim"]), hidden=int(ck.get("hidden", 384)))
     ac.load_state_dict(ck["model"])
     ac.eval()
 
@@ -69,7 +80,10 @@ def main() -> None:
         ui["k"] = nk % K
         ui["reset_kind"] = "rest"
         md = modes[ui["k"]]
-        log(f"[MODE {ui['k']+1}/{K}] {md['name']} (spin={md['spin_token']}, height={md['height_token']})")
+        if is_jumps:
+            log(f"[JUMP {ui['k']+1}/{K}] {md['name']} — {md.get('description', '')}")
+        else:
+            log(f"[MODE {ui['k']+1}/{K}] {md['name']} (spin={md['spin_token']}, height={md['height_token']})")
 
     def on_key(keycode: int) -> None:
         ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
@@ -86,13 +100,26 @@ def main() -> None:
         elif ch == "F":
             ui["reset_kind"] = "floor"
 
+    robot_bids = set(int(b) for b in basis.body_ids)
+    phys_gids = [
+        g for g in range(env.model.ngeom)
+        if int(env.model.geom_bodyid[g]) in robot_bids
+        and (int(env.model.geom_contype[g]) != 0 or int(env.model.geom_conaffinity[g]) != 0)
+    ] or [g for g in range(env.model.ngeom) if int(env.model.geom_bodyid[g]) in robot_bids]
+    is_rob_g = np.array([int(env.model.geom_bodyid[g]) in robot_bids for g in range(env.model.ngeom)], dtype=bool)
+
     prev_c = np.zeros(3, dtype=np.float64)
     Rb_prev = np.eye(3, dtype=np.float64)
     t_step_idx = 0
+    best_m_live = 0.0
+    z_max0, z_com0, z_min0 = 0.0, 0.0, 0.0
+    air_ticks_live = 0
+    to_com_h = np.zeros(3, dtype=np.float64)
+    was_air = False
     last_reload = time.perf_counter()
 
     with mujoco.viewer.launch_passive(env.model, env.data, key_callback=on_key) as viewer:
-        viewer.cam.distance = 3.2
+        viewer.cam.distance = max(2.8, 2.5 * L)
         viewer.cam.elevation = -18.0
         while viewer.is_running():
             t0 = time.perf_counter()
@@ -135,6 +162,15 @@ def main() -> None:
                 prev_c = np.sum(env.data.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0).copy()
                 Rb_prev = basis.body_rot_world_cpu(env.data).copy()
                 t_step_idx = 0
+                best_m_live = 0.0
+                air_ticks_live = 0
+                was_air = False
+                to_com_h = prev_c - float(prev_c @ n0_u) * n0_u
+                if is_jumps:
+                    from queries.minimal_physics_jumps import geom_vertical_half_cpu
+                    z_com0 = float(prev_c @ n0_u) - z_floor
+                    z_max0 = max((float(env.data.geom_xpos[g] @ n0_u) - z_floor) + geom_vertical_half_cpu(env.model, env.data, g, n0_u) for g in phys_gids)
+                    z_min0 = max(0.0, min((float(env.data.geom_xpos[g] @ n0_u) - z_floor) - geom_vertical_half_cpu(env.model, env.data, g, n0_u) for g in phys_gids))
                 viewer.cam.azimuth = math.degrees(math.atan2(float(u_f[1]), float(u_f[0]))) + 95.0
 
             cn = np.sum(env.data.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0)
@@ -145,10 +181,49 @@ def main() -> None:
             Rb_prev = Rb.copy()
 
             ob_c, _ = build_direct_obs_cpu(env, basis, n0_u, u_f, cn, vc, wb, L, v0)
+            if is_jumps:
+                tr_v = max(0.0, float(ep_steps - t_step_idx) / max(float(ep_steps), 1.0))
+                ob_c = np.concatenate([ob_c, np.array([tr_v, min(max(best_m_live, 0.0), 10.0)], dtype=np.float32)], axis=0)
+            if extra_obs_dim > 0:
+                ob_c = np.concatenate([ob_c, np.zeros(extra_obs_dim, dtype=np.float32)], axis=0)
             with torch.no_grad():
                 act = ac.act_single_cpu(k, torch.from_numpy(ob_c)).numpy()
             env.step(act)
+            if is_jumps:
+                from queries.minimal_physics_jumps import geom_vertical_half_cpu
+                oid = int(md.get("obj_id", k % 6))
+                cn_a = np.sum(env.data.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0)
+                zc_a = float(cn_a @ n0_u) - z_floor
+                zhi_a = max((float(env.data.geom_xpos[g] @ n0_u) - z_floor) + geom_vertical_half_cpu(env.model, env.data, g, n0_u) for g in phys_gids)
+                zlo_a = max(0.0, min((float(env.data.geom_xpos[g] @ n0_u) - z_floor) - geom_vertical_half_cpu(env.model, env.data, g, n0_u) for g in phys_gids))
+                has_c = any(
+                    env.data.contact[ci].efc_address >= 0 and (bool(is_rob_g[int(env.data.contact[ci].geom1)]) != bool(is_rob_g[int(env.data.contact[ci].geom2)]))
+                    for ci in range(env.data.ncon)
+                )
+                ch_a = cn_a - float(cn_a @ n0_u) * n0_u
+                if not has_c:
+                    if not was_air:
+                        was_air = True
+                        air_ticks_live = 0
+                        to_com_h = ch_a.copy()
+                    air_ticks_live += 1
+                    d_air = float(np.linalg.norm(ch_a - to_com_h))
+                else:
+                    was_air = False
+                    air_ticks_live = 0
+                    d_air = 0.0
+                cand = [
+                    (zhi_a - z_max0) / max(L, 1e-4),
+                    (zc_a - z_com0) / max(L, 1e-4),
+                    (zlo_a - z_min0) / max(L, 1e-4),
+                    (air_ticks_live * dt) / max(tau0, 1e-4),
+                    d_air / max(L, 1e-4),
+                    d_air / max(L, 1e-4),
+                ][oid]
+                best_m_live = max(best_m_live, float(cand))
             t_step_idx += 1
+            if is_jumps and t_step_idx >= ep_steps:
+                ui["reset_kind"] = "rest"
 
             viewer.cam.lookat[:] = [float(cn[0]), float(cn[1]), max(0.35, float(cn[2]))]
             viewer.sync()
