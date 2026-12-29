@@ -609,32 +609,39 @@ def main() -> None:
             out = list(m_list)
             if args.clip is not None:
                 out = [m for m in out if int(m["id"]) == int(args.clip)]
-            elif args.chronological:
-                out.sort(key=lambda m: (int(m.get("steps", 0)), int(m["id"])))
             else:
-                # Show newest discoveries first during live training replay, then walk through history!
-                out.sort(key=lambda m: (-int(m.get("steps", 0)), -int(m["id"])))
+                max_st = max((int(m.get("steps", 0)) for m in out), default=0)
+                is_indexed_catalog = max_st <= len(out) + 1
+                if args.chronological or is_indexed_catalog:
+                    out.sort(key=lambda m: (int(m.get("steps", 0)), int(m["id"])))
+                else:
+                    # Show newest discoveries first during live training replay, then walk through history!
+                    out.sort(key=lambda m: (-int(m.get("steps", 0)), -int(m["id"])))
             return out
 
         meta = _filter_and_sort(meta_all)
-        nav = {"step": 0, "jump": None, "restart": False}
+        nav = {"step": 0, "jump": None, "restart": False, "paused": False}
 
         def _on_key(keycode: int) -> None:
             ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
-            if ch == "]":
+            if ch in ("]", ".", ">") or keycode == 262:      # ']', '.', or Right Arrow -> Next clip
                 nav["step"] = 1
-            elif ch == "[":
+            elif ch in ("[", ",", "<") or keycode == 263:    # '[', ',', or Left Arrow  -> Previous clip
                 nav["step"] = -1
             elif ch == "R":
                 nav["restart"] = True
+            elif ch == "P":
+                nav["paused"] = not nav["paused"]
             elif ch in "123456789":
                 nav["jump"] = int(ch) - 1
+            elif ch == "0":
+                nav["jump"] = 9
 
         print(
             f"Loaded {len(meta)} playable 3D simulator clips for {robot} from {npz_path}\n"
-            f"  Controls        : '[' / ']' prev/next clip | '1..9' jump to clip | 'R' restart clip\n"
+            f"  Controls        : '[' or Left-Arrow (prev) | ']' or Right-Arrow (next) | '1..9,0' jump | 'P' pause | 'R' restart\n"
             f"  Live Auto-Reload: ON (automatically picks up newly saved training highlights!)\n"
-            f"  Order           : {'Chronological (Clip #0 -> Latest)' if args.chronological else 'Newest Highlights First (pass --chronological for Clip #0 -> Latest)'}"
+            f"  Order           : {'Clip #1 -> #' + str(len(meta)) if (args.chronological or len(meta) >= max((int(m.get('steps', 0)) for m in meta), default=0)) else 'Newest Highlights First (pass --chronological for Clip #0 -> Latest)'}"
         )
         with mujoco.viewer.launch_passive(env.model, env.data, key_callback=_on_key) as viewer:
             viewer.cam.distance = 2.0 if robot == "snake" else max(0.55, 2.30 * L_cam)
@@ -675,6 +682,9 @@ def main() -> None:
                 )
                 interrupted = False
                 for fi, fq in enumerate(q_seq):
+                    while viewer.is_running() and nav["paused"] and nav["step"] == 0 and nav["jump"] is None and not nav["restart"]:
+                        viewer.sync()
+                        time.sleep(0.04)
                     if not viewer.is_running() or nav["step"] != 0 or nav["jump"] is not None or nav["restart"]:
                         interrupted = True
                         break

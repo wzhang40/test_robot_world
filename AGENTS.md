@@ -9,7 +9,10 @@
 1. **Address Every User Sentence Concisely:** The user writes compact, high-density messages. In every reply, address **every sentence/question** the user typed, briefly and directly. Keep prose tight.
 2. **Questions Mean Discuss, Not Rewrite:** When the user asks a question (*"What do you think?"*, *"Why..."*, *"What if..."*, *"What are you doing?"*), **answer directly and wait for alignment**. Do **not** silently modify architecture or launch long background jobs while the user is waiting to discuss.
 3. **Never Throw Away Working Code to Start From Scratch:** Iterate incrementally on the existing working solver and checkpoints (`core/` + `queries/` + `runs/`). Never create a parallel 1,000-line trainer from scratch when asked for finer control or cleaner movement isolation.
-4. **Always Ready to Stop & Resume (`--resume`) + `60 FPS` Live Playable:** Every training/discovery run must save an immediate `Round 0` checkpoint within seconds, atomically update `latest.pt` + `checkpoint_resume.pt` every round, print frequent progress, and stay smoothly playable at **`60 FPS` (`< 15 ms` frame time)** in [play_immortal_arena.py](play_immortal_arena.py) / [watch.py](watch.py).
+4. **Always Ready to Stop & Resume (`--resume`) + `60 FPS` Live Playable (Test Before Sharing):** Every training/discovery run must save an immediate `Round 0` checkpoint within seconds, atomically update `latest.pt` + `checkpoint_resume.pt` every round, print frequent progress, and stay smoothly playable at **`60 FPS` (`< 15 ms` frame time)** in [play_immortal_arena.py](play_immortal_arena.py) / [watch.py](watch.py) (`[`/`Left` prev clip, `]`/`Right` next clip, `1..9,0` jump, `P` pause, `R` restart). **Always test any `watch.py` command end-to-end (no missing imports or missing files) before printing it to the user.**
+5. **Save & Print Active Plan File (`docs/ACTIVE_PLAN.md`):** Whenever proposing a plan, save both **what** we will do and **why** each decision exists to [docs/ACTIVE_PLAN.md](docs/ACTIVE_PLAN.md). Update `docs/ACTIVE_PLAN.md` continuously during discussion. When asked to execute the plan (even after many Q&A turns), **first read and print the current `docs/ACTIVE_PLAN.md` to the chat**, and only then begin coding/running.
+6. **Git Commit Before Every Code Change & Continuous Notes Updates:** Commit the current working state to local `git` (and push milestone snapshots to GitHub) **before** modifying, refactoring, or cleaning up working code so every prior version remains recoverable. Update `docs/` continuously as lessons/decisions happen without waiting to be reminded.
+7. **Justify Every Number & Minimize Moving Parts:** Think from first principles before introducing any constant or mechanism. Change one factor at a time so we always know *why* an experiment succeeded or failed instead of confounding a good idea with arbitrary magic numbers.
 
 ---
 
@@ -32,8 +35,8 @@
 
 Before searching blindly or creating any file, route your task using this table:
 
-1. **Understand goal, active BFS/DFS idea tree, roadmap, or past failures first:**
-   - Read [docs/PROJECT_OUTLINE.md](docs/PROJECT_OUTLINE.md), [docs/IDEA_TREE.md](docs/IDEA_TREE.md), [docs/LESSONS_LEARNED.md](docs/LESSONS_LEARNED.md), and [docs/reports/LOCOMOTION_AND_WARP_ISLANDS_SUMMARY.md](docs/reports/LOCOMOTION_AND_WARP_ISLANDS_SUMMARY.md).
+1. **Understand goal, active plan, BFS/DFS idea tree, roadmap, or past failures first:**
+   - Read [docs/ACTIVE_PLAN.md](docs/ACTIVE_PLAN.md), [docs/PROJECT_OUTLINE.md](docs/PROJECT_OUTLINE.md), [docs/IDEA_TREE.md](docs/IDEA_TREE.md), [docs/LESSONS_LEARNED.md](docs/LESSONS_LEARNED.md), and [docs/reports/LOCOMOTION_AND_WARP_ISLANDS_SUMMARY.md](docs/reports/LOCOMOTION_AND_WARP_ISLANDS_SUMMARY.md).
 2. **Check or log any heuristic / constant:**
    - Read [docs/WORKAROUNDS_AND_MAGIC_NUMBERS.md](docs/WORKAROUNDS_AND_MAGIC_NUMBERS.md).
 3. **Add/modify a robot body, world, or local pain/fatigue limits:**
@@ -56,6 +59,6 @@ Before searching blindly or creating any file, route your task using this table:
 - [ ] **Incremental Reuse:** Does this preserve compatibility with existing `runs/` checkpoints and `milestones/` bundles?
 
 ### Checklist B — Before & During Any Compute Run
-- [ ] **Fast Small Smoke Test First:** Run a short (`~1 min`) sanity check before multi-round compute; verify GPU/CPU physics & observation parity (`< 1e-4`).
-- [ ] **Visual Ground Truth Over Numbers:** Render `MUJOCO_GL=egl` multi-frame filmstrip `.png`s and inspect them directly with `read_file` — never judge movement quality by scalar reward or terminal error alone (catches sitting/falling/freezing immediately).
+- [ ] **Fast Small Smoke Test & Familiar-Benchmark Regression Gate First:** Run a short (`~1 min`) `< 1e-4` GPU/CPU parity check first. Whenever solver/exploration code changes, **verify it on a familiar gold-standard task** (e.g. `humanoid_neck` `upright_front_high` `>= 4.0 m/s` sprint or `01_highest_point` `>= 1.45 m` jump breakout) and confirm it is **not worse than existing results** *before* scaling up to long runs, multiple tasks, or multiple bodies.
+- [ ] **Visual Ground Truth Over Numbers:** Render `MUJOCO_GL=egl` multi-frame filmstrip `.png`s and inspect them directly with `read_file` — always check what the robot is physically doing rather than scalar numbers alone (catches sitting/falling/freezing/exploits immediately).
 - [ ] **Honest Empirical Extremes:** Report extreme speeds/heights/angular rates **only** on skills sustainably mastered over multi-second closed-loop rollouts (`xfrc_applied === 0` in `fp64` CPU MuJoCo).

@@ -89,9 +89,11 @@ def main() -> None:
         ch = chr(keycode).upper() if 32 <= keycode < 127 else ""
         if ch in "123456789" and (int(ch) - 1) < K:
             _set_mode(int(ch) - 1)
-        elif ch == "]":
+        elif ch == "0" and 9 < K:
+            _set_mode(9)
+        elif ch in ("]", ".", ">") or keycode == 262:
             _set_mode(ui["k"] + 1)
-        elif ch == "[":
+        elif ch in ("[", ",", "<") or keycode == 263:
             _set_mode(ui["k"] - 1)
         elif ch == "R":
             ui["reset_kind"] = "rest"
@@ -99,6 +101,8 @@ def main() -> None:
             ui["reset_kind"] = "pool"
         elif ch == "F":
             ui["reset_kind"] = "floor"
+
+    log(f"Controls: '[' or Left-Arrow (prev) | ']' or Right-Arrow (next) | '1..9,0' jump | 'R' reset")
 
     robot_bids = set(int(b) for b in basis.body_ids)
     phys_gids = [
