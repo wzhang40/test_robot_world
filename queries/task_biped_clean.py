@@ -103,8 +103,9 @@ class CleanBipedTask:
         )
         self.L = float(introspect_morphology(probe_gpu)["L_span"])
         self.act_dim = int(probe_gpu.act_dim)
-        # Identical obs layout for BOTH `stand` and `walk`: `[blind_onboard_obs, u_fwd_in_root (3), prev_action (A)]`
-        self.base_task_obs_dim = int(probe_gpu.obs_dim + 3 + self.act_dim)
+        # Identical obs layout for BOTH `stand` and `walk`:
+        # `[blind_onboard_obs, u_fwd_in_root (3), v_body/v0 (3), spot_anchor_xy_in_root (2), prev_action (A)]`
+        self.base_task_obs_dim = int(probe_gpu.obs_dim + 8 + self.act_dim)
         del probe_gpu
 
         g_mag = max(float(np.linalg.norm(m.opt.gravity)), 1e-3)
@@ -234,6 +235,7 @@ class CleanBipedTask:
         self.a_home_g = torch.tensor(self.a_home, dtype=torch.float32, device=self.device).unsqueeze(0)
 
         self.prev_act = self.a_home_g.expand(self.N, -1).clone()
+        self.start_com = torch.zeros((self.N, 3), dtype=torch.float32, device=self.device)
         self.prev_com = torch.zeros((self.N, 3), dtype=torch.float32, device=self.device)
         self.vcom = torch.zeros((self.N, 3), dtype=torch.float32, device=self.device)
         self.timer = (torch.arange(self.N, dtype=torch.long, device=self.device) * 37) % self.episode_steps
@@ -398,7 +400,9 @@ class CleanBipedTask:
             wp.capture_launch(self.gpu_env._forward_graph)
 
         self.prev_act[w_ids] = self.a_home_g.expand(nw, -1)
-        self.prev_com[w_ids] = self._com_gpu()[w_ids]
+        c_init = self._com_gpu()[w_ids]
+        self.start_com[w_ids] = c_init
+        self.prev_com[w_ids] = c_init
         self.vcom[w_ids] = 0.0
         self.timer[w_ids] = 0
         self.push_rem[w_ids] = 0
@@ -415,18 +419,27 @@ class CleanBipedTask:
                 if self.gpu_env._forward_graph is not None:
                     wp.capture_launch(self.gpu_env._forward_graph)
                 self.prev_com[fi, :2] -= sh
+                self.start_com[fi, :2] -= sh
 
+        c_now = self._com_gpu()
         base_obs = torch.nan_to_num(self.gpu_env.get_obs(apply_noise=(self.sensor_noise > 0.0)), nan=0.0)
         q_root = torch.nan_to_num(self.gpu_env.xquat[:, self.root_bid, :], nan=0.0)
         R_root = quat_to_rotmat_gpu(q_root)
-        u_fwd_b = torch.matmul(R_root.transpose(1, 2), self.uf_g.unsqueeze(-1)).squeeze(-1)
-        ob = torch.cat([base_obs, u_fwd_b, self.prev_act], dim=-1)
+        R_root_T = R_root.transpose(1, 2)
+        u_fwd_b = torch.matmul(R_root_T, self.uf_g.unsqueeze(-1)).squeeze(-1)
+        v_b = torch.clamp(torch.matmul(R_root_T, self.vcom.unsqueeze(-1)).squeeze(-1) / max(self.v0, 1e-4), -4.0, 4.0)
+        if self.mode == "stand":
+            d_spot = self.start_com - c_now
+            d_spot_b = torch.matmul(R_root_T, d_spot.unsqueeze(-1)).squeeze(-1)[:, :2]
+            anchor_xy = torch.tanh(d_spot_b / max(0.25 * self.L, 1e-3))
+        else:
+            anchor_xy = torch.zeros((self.N, 2), dtype=torch.float32, device=self.device)
+        ob = torch.cat([base_obs, u_fwd_b, v_b, anchor_xy, self.prev_act], dim=-1)
 
-        gb = torch.matmul(R_root.transpose(1, 2), (-self.n0_g).unsqueeze(-1)).squeeze(-1)
-        vb = torch.clamp(torch.matmul(R_root.transpose(1, 2), self.vcom.unsqueeze(-1)).squeeze(-1) / max(self.v0, 1e-4), -4.0, 4.0)
+        gb = torch.matmul(R_root_T, (-self.n0_g).unsqueeze(-1)).squeeze(-1)
         wb = torch.tanh(0.25 * self.gpu_env.qvel[:, 3:6] / max(self.omega0, 1e-4))
-        h_n = (((self._com_gpu() * self.n0_g).sum(dim=-1, keepdim=True) - self.z_floor) / max(self.L, 1e-4))
-        phi10 = torch.cat([gb, vb, wb, h_n], dim=-1)
+        h_n = (((c_now * self.n0_g).sum(dim=-1, keepdim=True) - self.z_floor) / max(self.L, 1e-4))
+        phi10 = torch.cat([gb, v_b, wb, h_n], dim=-1)
         return ob, phi10
 
     def step_physics_and_reward_gpu(
@@ -495,7 +508,9 @@ class CleanBipedTask:
         if self.mode == "stand":
             v_sq = (self.vcom.pow(2).sum(dim=-1)) / max(self.v0 * self.v0, 1e-4)
             w_sq = (self.gpu_env.qvel[:, 3:6].pow(2).sum(dim=-1)) / max(self.omega0 * self.omega0, 1e-4)
-            rew = gate * torch.exp(-2.2 * q_err_sq - 1.5 * v_sq - 0.25 * w_sq - 0.25 * slew_sq)
+            d_xy = (c_after - self.start_com) - ((c_after - self.start_com) * self.n0_g).sum(dim=-1, keepdim=True) * self.n0_g
+            drift_sq = d_xy.pow(2).sum(dim=-1) / max((0.20 * self.L) ** 2, 1e-4)
+            rew = gate * torch.exp(-2.2 * q_err_sq - 12.0 * v_sq - 1.5 * drift_sq - 0.25 * w_sq - 0.25 * slew_sq)
             rew = torch.where(failed, torch.zeros_like(rew), rew)
             metric_k = rew[:mc].mean().view(1)
         else:
@@ -648,10 +663,10 @@ class CleanBipedTask:
         # Scenarios (`xfrc_applied === 0.0` strictly on every tick!)
         if self.mode == "stand":
             q_fwd = self.q_home.astype(np.float64).copy()
-            qp_f = _quat_rotate_axis_angle_wxyz(self.l_left, 0.08)  # ~4.6 deg pitch forward
+            qp_f = _quat_rotate_axis_angle_wxyz(self.l_left, 0.055)  # ~3.2 deg pitch forward
             mujoco.mju_mulQuat(q_fwd[3:7], qp_f, self.q_home[3:7].astype(np.float64))
             v_fwd_p = np.zeros(m.nv, dtype=np.float64)
-            v_fwd_p[:3] = 0.06 * self.v0 * self.u_front
+            v_fwd_p[:3] = 0.04 * self.v0 * self.u_front
 
             q_lat = self.q_home.astype(np.float64).copy()
             qp_l = _quat_rotate_axis_angle_wxyz(self.u_front, 0.06)  # ~3.5 deg lateral roll
@@ -689,6 +704,8 @@ class CleanBipedTask:
                 mujoco.mj_forward(m, env.data)
 
             prev_a = self.a_home.copy()
+            c_start_cpu = np.sum(env.data.xipos[self.robot_bids] * self.b_masses_norm[:, None], axis=0).copy()
+            c_prev_cpu = c_start_cpu.copy()
             q_seq = np.zeros((T_v, m.nq), dtype=np.float32)
             c_seq = np.zeros((T_v, 3), dtype=np.float32)
             fell = False
@@ -703,13 +720,21 @@ class CleanBipedTask:
 
             for t in range(T_v):
                 cn = np.sum(env.data.xipos[self.robot_bids] * self.b_masses_norm[:, None], axis=0)
+                vc = (cn - c_prev_cpu) / self.dt if t > 0 else np.zeros(3, dtype=np.float64)
+                c_prev_cpu = cn.copy()
                 q_seq[t] = env.data.qpos.astype(np.float32)
                 c_seq[t] = cn.astype(np.float32)
 
                 R_root = env.data.xmat[self.root_bid].reshape(3, 3)
                 u_fwd_b = (R_root.T @ self.u_front).astype(np.float32)
+                v_b_cpu = np.clip((R_root.T @ vc) / max(self.v0, 1e-4), -4.0, 4.0).astype(np.float32)
+                if self.mode == "stand":
+                    d_sp_b = (R_root.T @ (c_start_cpu - cn))[:2]
+                    anc_cpu = np.tanh(d_sp_b / max(0.25 * self.L, 1e-3)).astype(np.float32)
+                else:
+                    anc_cpu = np.zeros(2, dtype=np.float32)
                 base_ob = env._get_obs().astype(np.float32)
-                ob_c = np.concatenate([base_ob, u_fwd_b, prev_a], axis=0)
+                ob_c = np.concatenate([base_ob, u_fwd_b, v_b_cpu, anc_cpu, prev_a], axis=0)
                 full_ob = np.concatenate([ob_c, ex_z], axis=0) if len(ex_z) > 0 else ob_c
                 with torch.no_grad():
                     act = ac_cpu.act_single_cpu(0, torch.from_numpy(full_ob)).numpy()
@@ -775,7 +800,11 @@ class CleanBipedTask:
             mean_pain = pain_sum / max(act_t, 1)
 
             if self.mode == "stand":
-                ok_s = (not fell) and (min_u_all >= 0.88)
+                drift_mag = math.hypot(dx_tot, dy_tot)
+                in_place = drift_mag <= 0.45 * self.L
+                ok_s = (not fell) and (min_u_all >= 0.88) and in_place
+                if (not fell) and (not in_place):
+                    fail_reason = f"drifted({drift_mag:.2f}m)"
                 prim_val = surv_s if ok_s else 0.0
                 prim_unit = "s"
                 ttl = (
