@@ -1,0 +1,9 @@
+{
+  "name": "h1_upside_down_2modes",
+  "description": "Unitree H1 true inverted (-xml_up, high CoM >= 0.75m excluding folded-torso knee-walking) forward locomotion and up-axis spin.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "00_upside_down_front_high", "up": "-xml_up", "forward": "+xml_fwd", "spin": "none", "height": "high"},
+    {"name": "01_upside_down_up_spin_high", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "pure_spin": true, "height": "high"}
+  ]
+}

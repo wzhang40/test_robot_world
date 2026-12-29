@@ -1,0 +1,10 @@
+{
+  "name": "microduck_spins_3modes",
+  "description": "Pollen MicroDuck upright up-axis spins (translating + pure in-place pirouette) and right-axis forward roll.",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "00_up_axis_spin_walk", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "height": "high", "h_min_m": 0.108},
+    {"name": "01_up_axis_pure_spin", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "pure_spin": true, "height": "high", "h_min_m": 0.108},
+    {"name": "02_right_axis_forward_roll", "up": "+xml_up", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"}
+  ]
+}

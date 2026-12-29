@@ -1,0 +1,9 @@
+{
+  "name": "microduck_upside_down_2modes",
+  "description": "Pollen MicroDuck true inverted headstand (-xml_up, high CoM >= 0.108m) forward locomotion and up-axis spin.",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "00_upside_down_front_high", "up": "-xml_up", "forward": "+xml_fwd", "spin": "none", "height": "high"},
+    {"name": "01_upside_down_up_spin_high", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "pure_spin": true, "height": "high"}
+  ]
+}

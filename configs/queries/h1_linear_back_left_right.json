@@ -1,0 +1,10 @@
+{
+  "name": "h1_linear_back_left_right",
+  "description": "Unitree H1 remaining upright linear directions without rotation (backward, sideways left, sideways right).",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "00_upright_back_high", "up": "+xml_up", "forward": "-xml_fwd", "spin": "none", "height": "high", "h_min_m": 0.84},
+    {"name": "01_upright_left_high", "up": "+xml_up", "forward": "+xml_left", "spin": "none", "height": "high", "h_min_m": 0.84},
+    {"name": "02_upright_right_high", "up": "+xml_up", "forward": "-xml_left", "spin": "none", "height": "high", "h_min_m": 0.84}
+  ]
+}

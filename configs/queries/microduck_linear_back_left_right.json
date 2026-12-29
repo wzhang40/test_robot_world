@@ -1,0 +1,10 @@
+{
+  "name": "microduck_linear_back_left_right",
+  "description": "Pollen MicroDuck remaining upright linear directions without rotation (backward, sideways left, sideways right).",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "00_upright_back_high", "up": "+xml_up", "forward": "-xml_fwd", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "01_upright_left_high", "up": "+xml_up", "forward": "+xml_left", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "02_upright_right_high", "up": "+xml_up", "forward": "-xml_left", "spin": "none", "height": "high", "h_min_m": 0.108}
+  ]
+}
