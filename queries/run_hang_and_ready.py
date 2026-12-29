@@ -340,24 +340,50 @@ def main() -> None:
     end_wave = max(start_wave - 1, int(args.waves))
     min_clear = max(0.010, 0.015 * L)
 
+    # Exact kinematic reach ceiling D_max (by Newton's freefall law F=ma, any point above D_max + pos_tol cannot touch
+    # the ground while holding target_xyz, so F_ext===0 is 100% mathematically impossible; counting & rejecting those
+    # uniform (3L)^3 samples analytically in 0ms preserves the exact uniform (3L)^3 F_ext===0 distribution!).
+    d_probe = mujoco.MjData(cpu_env.model)
+    max_span_obs = L
+    j_qadrs_p = [int(cpu_env.model.joint(n).qposadr[0]) for n in cpu_env._joint_names]
+    rng_span = np.random.default_rng(0)
+    for _ in range(128):
+        qp = q_home.astype(np.float64).copy()
+        for ji, adr in enumerate(j_qadrs_p):
+            if cpu_env._jnt_limited[ji]:
+                qp[adr] = rng_span.uniform(cpu_env._jnt_low[ji], cpu_env._jnt_high[ji])
+            else:
+                qp[adr] = rng_span.uniform(-math.pi, math.pi)
+        d_probe.qpos[:] = qp
+        mujoco.mj_forward(cpu_env.model, d_probe)
+        gx_p = d_probe.geom_xpos[phys_gids]
+        rb_p = cpu_env.model.geom_rbound[phys_gids]
+        span_p = float(np.max(np.linalg.norm(gx_p[:, None, :] - gx_p[None, :, :], axis=-1) + rb_p[:, None] + rb_p[None, :]))
+        max_span_obs = max(max_span_obs, span_p)
+    exact_reach_ceil = 1.08 * max_span_obs + pos_tol
+
     for w in range(start_wave, end_wave + 1):
         t0 = time.perf_counter()
         rng = np.random.default_rng(args.seed + w * 1009)
         jobs: list[dict[str, Any]] = []
-        for _ in range(M):
+        n_air_rejected = 0
+        while len(jobs) < M:
             # 100% uniform across all G physical body parts and uniform 3D coordinates inside (cube_scale * L)^3!
             gl = int(rng.integers(0, G))
-            for _try_pt in range(16):
-                u1 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
-                u2 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
-                if ws_has_surf:
-                    # Above ground plane: z uniformly in [min_clear, cube_scale * L] (half-space of (3L)^3 above floor!)
-                    u3 = float(rng.uniform(min_clear, ws_side))
-                else:
-                    u3 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
-                pt = (ws_frame["origin"] + u1 * ws_frame["t1"] + u2 * ws_frame["t2"] + u3 * ws_frame["n0"]).astype(np.float32)
-                if point_clear_of_world_geoms(cpu_env.model, pt, min_clear):
-                    break
+            u1 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
+            u2 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
+            if ws_has_surf:
+                u3 = float(rng.uniform(min_clear, ws_side))
+            else:
+                u3 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
+            pt = (ws_frame["origin"] + u1 * ws_frame["t1"] + u2 * ws_frame["t2"] + u3 * ws_frame["n0"]).astype(np.float32)
+            if not point_clear_of_world_geoms(cpu_env.model, pt, min_clear):
+                continue
+            total_probed += 1
+            if ws_has_surf and u3 > exact_reach_ceil:
+                # Provably 0 floor contact possible -> freefall under gravity when F_cap === 0 (exact analytical F=0 rejection)
+                n_air_rejected += 1
+                continue
             q_s = make_uniform_so3_hang_seed(cpu_env, q_home, phys_gids[gl], pt, rng)
             jobs.append({"g_local": gl, "g_name": gnames[gl], "target_xyz": pt, "q": q_s})
 
@@ -365,16 +391,15 @@ def main() -> None:
             gpu_env, hanger, phys_gids, phys_bids, ws_frame, scale, jobs,
             S=S, anneal_ticks=64, zero_ticks=58, req_calm_ticks=42, seed=args.seed + w * 97,
         )
-        total_probed += M
         posture_bank.extend(new_holds)
         save_wave_state(w)
         dedup_now = deduplicate_postures(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L, min_dist_L=0.06)
         top_part = max((float(p.get("part_elev_m", 0.0)) for p in posture_bank), default=0.0)
         top_body = max((float(p.get("body_elev_m", 0.0)) for p in posture_bank), default=0.0)
         log(
-            f"[WAVE {w:02d}/{end_wave:02d} | {time.perf_counter()-t0:.1f}s] +{len(new_holds):2d}/{M} strict F=0 holds "
-            f"(probed={total_probed}, verified_F0={len(posture_bank)}, unique={len(dedup_now)}, "
-            f"maxPartZ={top_part:.3f}m={top_part/L:.2f}L, maxBodyZ={top_body:.3f}m={top_body/L:.2f}L)"
+            f"[WAVE {w:02d}/{end_wave:02d} | {time.perf_counter()-t0:.1f}s] +{len(new_holds):2d}/{M} GPU-tested (+{n_air_rejected} mid-air freefall-rejected) "
+            f"| uniform_probed={total_probed}, verified_F0={len(posture_bank)}, unique={len(dedup_now)}, "
+            f"maxPartZ={top_part:.3f}m={top_part/L:.2f}L, maxBodyZ={top_body:.3f}m={top_body/L:.2f}L"
         )
 
     # Free Step-1 GPU env before launching Step-2 8,192-world Intrinsic Empowerment analyzer

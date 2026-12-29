@@ -155,8 +155,18 @@ class RecoveryTask:
         ).astype(np.float32)
         self.j_spans_np = j_spans
 
-        # Build diverse initial state pool: 6 canonical eval drops + 160 random SO(3) drops + Step-1 hang bank + perturbed Ready!
+        # Build diverse initial state pool: 6 canonical eval drops + 140 random SO(3) drops + Step-1 hang bank + perturbed Ready!
         self.eval_scenarios = self._build_canonical_eval_drops()
+        # Measure empirical resting fallen CoM height `h_floor_rest` from the 4 horizontal canonical drops (supine/prone/left/right)
+        # so sitting/lying on the floor gives `u_h ~ 0` instead of `s_h = 0.68`!
+        floor_hs = []
+        for sc in self.eval_scenarios[:4]:
+            d.qpos[:] = sc["q"].astype(np.float64)
+            mujoco.mj_forward(m, d)
+            cf = np.sum(d.xipos[self.basis.body_ids] * self.basis.body_masses_norm[:, None], axis=0)
+            floor_hs.append(float(cf @ self.n0_up) - self.z_floor)
+        self.h_floor_rest_m = float(np.mean(floor_hs))
+        self.climb_span_m = max(self.h_ready_m - self.h_floor_rest_m, 0.08 * self.L)
         pool_q, pool_v, pool_a = [], [], []
         for sc in self.eval_scenarios:
             pool_q.append(sc["q"])
@@ -317,11 +327,12 @@ class RecoveryTask:
 
         gb = torch.matmul(Rb_after.transpose(1, 2), (-self.n0_t).expand(self.N, 3).unsqueeze(-1)).squeeze(-1)
         g_err2 = ((gb - self.gb_ready_g) ** 2).sum(dim=-1)
-        s_tilt = torch.exp(-2.4 * g_err2)
+        s_tilt = torch.exp(-3.0 * g_err2)
 
         h_now = (c_after * self.n0_t).sum(dim=-1) - self.z_floor
-        h_err = (h_now - self.h_ready_m) / max(self.L, 1e-4)
-        s_h = torch.exp(-9.0 * (h_err * h_err))
+        u_h = torch.clamp((h_now - self.h_floor_rest_m) / max(self.climb_span_m, 1e-4), 0.0, 1.25)
+        h_rel_def = (h_now - self.h_ready_m) / max(self.climb_span_m, 1e-4)
+        s_h = torch.exp(-6.0 * (h_rel_def * h_rel_def))
 
         qj = self.gpu_env.qpos[:, self.j_qadrs_g]
         q_err2 = (((qj - self.qj_ready_g) / self.j_spans_g) ** 2).mean(dim=-1)
@@ -331,7 +342,9 @@ class RecoveryTask:
         w_n2 = (self.wb ** 2).sum(dim=-1)
         s_calm = 0.35 + 0.65 * torch.exp(-0.6 * v_n2 - 0.25 * w_n2)
 
-        rew = 0.25 * (s_tilt * s_h) + 0.75 * (s_tilt * s_h * s_q * s_calm)
+        # Smooth global climb guide (`0.20 * u_h * s_tilt`: 0 when lying/sitting at h_floor_rest, rises linearly as CoM climbs!)
+        # + sharp Ready basin (`0.80 * s_tilt * s_h * s_q * s_calm` once elevated near h_ready):
+        rew = 0.20 * (torch.clamp(u_h, 0.0, 1.0) * s_tilt) + 0.80 * (s_tilt * s_h * s_q * s_calm)
         if self.pain_weight > 0.0:
             cp, lp = self.gpu_env.compute_normal_pain()
             rew = rew * torch.exp(-self.pain_weight * (cp + lp))
@@ -342,7 +355,7 @@ class RecoveryTask:
         done = bad | tout
 
         mc = max(1, min(int(m_cold), self.envs_per_mode))
-        near_ready = ((g_err2 <= 0.16) & (h_err.abs() <= 0.10)).float()[:mc].mean().view(1)
+        near_ready = ((g_err2 <= 0.16) & (h_rel_def.abs() <= 0.22)).float()[:mc].mean().view(1)
         return rew, done, tout, near_ready
 
     def format_live_progress(self, metric_k: torch.Tensor) -> str:
@@ -418,8 +431,8 @@ class RecoveryTask:
             mean_h = float(np.mean(h_tail))
             mean_qerr = float(np.mean(qerr_tail))
             mean_pain = pain_sum / max(T_v, 1)
-            h_rel_err = abs(mean_h - self.h_ready_m) / max(self.L, 1e-4)
-            recovered = (mean_tilt >= 0.80) and (h_rel_err <= 0.14)
+            h_rel_err = abs(mean_h - self.h_ready_m) / max(self.climb_span_m, 1e-4)
+            recovered = (mean_tilt >= 0.82) and (h_rel_err <= 0.25)
             n_rec += int(recovered)
 
             rec = {
