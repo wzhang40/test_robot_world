@@ -1,0 +1,8 @@
+{
+  "name": "upside_down_front_2modes",
+  "description": "Step 7: Fastest upside-down (-rest_up) forward motion facing front (+rest_fwd), testing both elevated inverted walk/handstand and low inverted crawl/scoot.",
+  "modes": [
+    {"name": "01_inverted_front_high", "up": "-rest_up", "forward": "+rest_fwd", "spin": "none", "height": "high"},
+    {"name": "02_inverted_front_any",  "up": "-rest_up", "forward": "+rest_fwd", "spin": "none", "height": "any"}
+  ]
+}

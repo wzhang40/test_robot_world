@@ -1,0 +1,10 @@
+{
+  "name": "ready_spins_4modes",
+  "description": "Step 6: Right-axis (pitch flip/somersault) and Up-axis (yaw pirouette/tornado) spins from Ready stance — both pure angular spin and forward-traveling spin.",
+  "modes": [
+    {"name": "01_right_axis_pure_flip_roll",   "up": "+rest_up", "forward": "+rest_fwd", "spin": "right_fwd", "pure_spin": true,  "height": "any"},
+    {"name": "02_right_axis_travel_roll",      "up": "+rest_up", "forward": "+rest_fwd", "spin": "right_fwd", "pure_spin": false, "height": "any"},
+    {"name": "03_up_axis_pure_pirouette",      "up": "+rest_up", "forward": "+rest_fwd", "spin": "up_ccw",    "pure_spin": true,  "height": "high"},
+    {"name": "04_up_axis_travel_tornado",      "up": "+rest_up", "forward": "+rest_fwd", "spin": "up_ccw",    "pure_spin": false, "height": "any"}
+  ]
+}

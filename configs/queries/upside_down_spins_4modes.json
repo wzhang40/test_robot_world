@@ -1,0 +1,10 @@
+{
+  "name": "upside_down_spins_4modes",
+  "description": "Step 7: Upside-down (-rest_up) spins around Right axis and Up axis (pure headspin/inverted pirouette + traveling inverted spins).",
+  "modes": [
+    {"name": "01_inv_right_axis_pure_roll",    "up": "-rest_up", "forward": "+rest_fwd", "spin": "right_fwd", "pure_spin": true,  "height": "any"},
+    {"name": "02_inv_right_axis_travel_roll",  "up": "-rest_up", "forward": "+rest_fwd", "spin": "right_fwd", "pure_spin": false, "height": "any"},
+    {"name": "03_inv_up_axis_pure_headspin",   "up": "-rest_up", "forward": "+rest_fwd", "spin": "up_ccw",    "pure_spin": true,  "height": "any"},
+    {"name": "04_inv_up_axis_travel_headspin", "up": "-rest_up", "forward": "+rest_fwd", "spin": "up_ccw",    "pure_spin": false, "height": "any"}
+  ]
+}

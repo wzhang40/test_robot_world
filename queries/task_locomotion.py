@@ -58,6 +58,11 @@ class LocomotionTask:
         niche_reset_ticks: int = 10,
         cot_weight: float = 0.0,
         start_from_home: bool = False,
+        init_posture_path: str | None = None,
+        ready_key: str = "ready_upright",
+        motor_noise: float = 0.0,
+        sensor_noise: float = 0.0,
+        pain_weight: float = 0.0,
         gamma: float = 0.992,
         gae_lam: float = 0.95,
         device: torch.device | None = None,
@@ -70,6 +75,11 @@ class LocomotionTask:
         self.verify_ticks = int(verify_ticks)
         self.niche_grace = int(niche_reset_ticks)
         self.cot_weight = float(cot_weight)
+        self.motor_noise = float(motor_noise)
+        self.sensor_noise = float(sensor_noise)
+        self.pain_weight = float(pain_weight)
+        self.init_posture_path = init_posture_path
+        self.ready_key = ready_key
         self.gamma = float(gamma)
         self.gae_lam = float(gae_lam)
 
@@ -140,12 +150,50 @@ class LocomotionTask:
                 q_cfg["modes"], self.cpu_ref, self.basis, self.phys_gids, self.u_front, self.l_left, self.n0_up, self.L
             )
 
+        if init_posture_path is not None:
+            rck = torch.load(init_posture_path, map_location="cpu", weights_only=False)
+            rp = rck[ready_key]
+            q_r = np.asarray(rp["q"], dtype=np.float32).copy()
+            v_r = np.asarray(rp["v"], dtype=np.float32).copy()
+            a_r = np.asarray(rp["a"], dtype=np.float32).copy()
+            # Align yaw around n0_up so Ready's forward axis faces each mode's target u_front while preserving Ready's exact pitch/roll/height & joints!
+            d_tmp = mujoco.MjData(self.cpu_ref.model)
+            for md in self.modes:
+                qr_m = q_r.copy()
+                if self.cpu_ref._root_freejoint_name:
+                    qa_r = int(self.cpu_ref.model.joint(self.cpu_ref._root_freejoint_name).qposadr[0])
+                    qr_m[qa_r : qa_r + 2] = 0.0
+                    d_tmp.qpos[:] = qr_m.astype(np.float64)
+                    mujoco.mj_forward(self.cpu_ref.model, d_tmp)
+                    Rb_r = self.basis.body_rot_world_cpu(d_tmp)
+                    fw_cur = Rb_r @ np.asarray(md["a_fwd"], dtype=np.float64)
+                    fw_h = fw_cur - float(np.dot(fw_cur, self.n0_up)) * self.n0_up
+                    if float(np.linalg.norm(fw_h)) > 0.15:
+                        fw_h /= float(np.linalg.norm(fw_h))
+                        ang_cur = math.atan2(float(np.dot(fw_h, self.l_left)), float(np.dot(fw_h, self.u_front)))
+                        dyaw = -ang_cur
+                        qy = np.array([math.cos(0.5 * dyaw), *(math.sin(0.5 * dyaw) * self.n0_up)], dtype=np.float64)
+                        qb = qr_m[qa_r + 3 : qa_r + 7].astype(np.float64)
+                        qnew = np.zeros(4, dtype=np.float64)
+                        mujoco.mju_mulQuat(qnew, qy, qb)
+                        qr_m[qa_r + 3 : qa_r + 7] = qnew.astype(np.float32)
+                    d_tmp.qpos[:] = qr_m.astype(np.float64)
+                    mujoco.mj_forward(self.cpu_ref.model, d_tmp)
+                    cr_z = float(np.sum(d_tmp.xipos[self.basis.body_ids] * self.basis.body_masses_norm[:, None], axis=0) @ self.n0_up)
+                    # Relax h_min slightly if discovered Ready stance sits lower than synthetic kinematic percentile
+                    if md["height_token"] == "high" and cr_z < md["h_min_m"]:
+                        md["h_min_m"] = round(max(0.10 * self.L, 0.78 * cr_z), 4)
+                md["q_seed"] = qr_m
+                md["v_seed"] = v_r.copy()
+                md["a_seed"] = a_r.copy()
+                md["phase_seeds"] = [qr_m] + list(md.get("phase_seeds", [])[1:])
+
         self.num_modes = len(self.modes)
         self.N = self.num_modes * self.envs_per_mode
 
         self.gpu_env = UniversalMjWarpEnv(
             robot=robot, num_envs=self.N, frame_skip=10, action_smoothing=0.55,
-            motor_noise=0.0, sensor_noise=0.0, device=str(self.device),
+            motor_noise=self.motor_noise, sensor_noise=self.sensor_noise, device=str(self.device),
         )
         self.b_ids_g = torch.tensor(self.basis.body_ids, dtype=torch.long, device=self.device)
         self.b_mass_g = torch.tensor(self.basis.body_masses_norm, dtype=torch.float32, device=self.device).view(1, -1, 1)
@@ -165,6 +213,10 @@ class LocomotionTask:
             return torch.as_tensor(np.stack([m[key] for m in self.modes]), dtype=dtype, device=self.device)[k_idx]
 
         self.is_spin_e = _mk("is_spin", torch.bool)
+        self.pure_spin_e = torch.as_tensor(
+            np.array([bool(m.get("pure_spin", False)) for m in self.modes], dtype=bool),
+            dtype=torch.bool, device=self.device,
+        )[k_idx]
         self.a_up_e = _mk("a_up")
         self.a_fwd_e = _mk("a_fwd")
         self.b_lock_e = _mk("b_lock")
@@ -266,17 +318,22 @@ class LocomotionTask:
             rew, ng, out_n = compute_direct_mode_reward_gpu(
                 c_after, self.vcom, Rb_after, self.wb, self._power_norm_gpu(), self.n0_t, self.u_front_e,
                 self.is_spin_e, self.a_up_e, self.a_fwd_e, self.b_lock_e, self.w_lock_e, self.spin_sgn_e,
-                self.h_min_e, self.h_max_e, self.h_scale_e, self.v0, self.cot_weight,
+                self.h_min_e, self.h_max_e, self.h_scale_e, self.v0, self.cot_weight, self.pure_spin_e,
             )
             om_w = torch.matmul(Rb_after, self.wb.unsqueeze(-1)).squeeze(-1)
             om_par = self.spin_sgn_e * (om_w * self.w_lock_e).sum(dim=-1)
             self.spin_credit = torch.clamp(self.spin_credit + (om_par - 0.32) * self.dt_over_tau0, max=2.10)
-            spin_stalled = self.is_spin_e & (self.spin_credit <= 0.0)
+            spin_stalled = self.is_spin_e & (~self.pure_spin_e) & (self.spin_credit <= 0.0)
             self.out_streak = torch.where(out_n, self.out_streak + 1, torch.zeros_like(self.out_streak))
             failed = bad | (self.out_streak >= self.niche_grace) | spin_stalled
             v_fwd = (self.vcom * self.u_front_e).sum(dim=-1) * (ng >= 0.35).float()
-            v_metric = v_fwd.view(self.num_modes, self.envs_per_mode)[:, :mc].mean(dim=1)
+            om_rad_s = (om_par / max(self.tau0, 1e-4)) * (ng >= 0.35).float()
+            raw_m = torch.where(self.pure_spin_e, om_rad_s, v_fwd)
+            v_metric = raw_m.view(self.num_modes, self.envs_per_mode)[:, :mc].mean(dim=1)
 
+        if self.pain_weight > 0.0:
+            cp, lp = self.gpu_env.compute_normal_pain()
+            rew = rew * torch.exp(-self.pain_weight * (cp + lp))
         rew = torch.where(failed, torch.zeros_like(rew), rew)
         self.timer = self.timer + 1
         tout = (self.timer >= self.episode_steps) & (~failed)
@@ -284,7 +341,11 @@ class LocomotionTask:
         return rew, done, tout, v_metric
 
     def format_live_progress(self, metric_k: torch.Tensor) -> str:
-        return "live <v>: " + " | ".join(f"{self.modes[i]['name']}={float(metric_k[i].item()):.2f}m/s" for i in range(self.num_modes))
+        parts = []
+        for i in range(self.num_modes):
+            u = "rad/s" if self.modes[i].get("pure_spin", False) else "m/s"
+            parts.append(f"{self.modes[i]['name']}={float(metric_k[i].item()):.2f}{u}")
+        return "live: " + " | ".join(parts)
 
     def checkpoint_metadata(self) -> dict[str, Any]:
         pools_meta = [[(m["q_seed"].copy(), m["v_seed"].copy(), m["a_seed"].copy())] for m in self.modes]
@@ -298,13 +359,17 @@ class LocomotionTask:
     def evaluate_fp64_cpu(
         self, ac: ModularActorCritic, explorer: ExplorationController
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Image.Image, dict[str, Any]]:
-        env = BlindRobotEnv(robot=self.robot, max_steps=0, frame_skip=10, action_smoothing=0.55, randomize_reset=False)
+        env = BlindRobotEnv(
+            robot=self.robot, max_steps=0, frame_skip=10, action_smoothing=0.55,
+            sensor_noise=self.sensor_noise, randomize_reset=False,
+        )
         env.reset(seed=0)
         dt = float(env.model.opt.timestep * env.frame_skip)
         T_v = self.verify_ticks
         T_set = min(150, T_v // 3)
         j_dadr = [int(env.model.joint(jn).dofadr[0]) for jn in env._joint_names]
         rend = mujoco.Renderer(env.model, height=168, width=235)
+        rng_mn = np.random.default_rng(2026)
 
         ac_cpu = ModularActorCritic(
             self.num_modes,
@@ -339,6 +404,8 @@ class LocomotionTask:
             Rb_p = self.basis.body_rot_world_cpu(env.data).copy()
             mech_e, spin_sum, out_streak, fell, act_t = 0.0, 0.0, 0, False, T_v
             om_vec_sum = np.zeros(3, dtype=np.float64)
+            om_par_sum = 0.0
+            pain_sum = 0.0
             up_z_sum = 0.0
 
             for t in range(T_v):
@@ -354,7 +421,11 @@ class LocomotionTask:
                 full_ob = np.concatenate([ob_c, ex_z], axis=0) if len(ex_z) > 0 else ob_c
                 with torch.no_grad():
                     act = ac_cpu.act_single_cpu(ki, torch.from_numpy(full_ob)).numpy()
+                if self.motor_noise > 0.0:
+                    act = np.clip(act + self.motor_noise * rng_mn.normal(size=act.shape), -1.0, 1.0).astype(np.float32)
                 env.step(act)
+                cp_t, lp_t = env.compute_normal_pain()
+                pain_sum += float(cp_t + lp_t)
 
                 om_w_c = (Rb @ wb) / max(self.tau0, 1e-4)
                 if not self.unconstrained:
@@ -370,6 +441,7 @@ class LocomotionTask:
                 if t >= T_set:
                     mech_e += float(np.sum(np.abs(env.data.qfrc_actuator[j_dadr]) * np.abs(env.data.qvel[j_dadr]))) * dt
                     om_vec_sum += om_w_c
+                    om_par_sum += float(md["spin_sgn"] * np.dot(om_w_c, md["w_lock"]))
                     spin_sum += float(np.linalg.norm(om_w_c))
                     up_z_sum += float(np.dot(Rb[:, 2], n0_u))
 
@@ -377,31 +449,42 @@ class LocomotionTask:
             dx_tot = float(np.dot(c_seq[-1] - c_seq[0], u_f))
             dx_ss = float(np.dot(c_seq[-1] - c_seq[T_set], u_f))
             v_ss = dx_ss / max(n_ss * dt, 1e-6)
+            om_par_ss = om_par_sum / n_ss
             mz = float(np.mean(c_seq[T_set:, 2]))
             minz = float(np.min(c_seq[T_set:, 2]))
             mean_om_mag = spin_sum / n_ss
+            mean_pain = pain_sum / max(T_v, 1)
             mean_e3_up = up_z_sum / n_ss
             cot = mech_e / max(self.F0 * max(abs(dx_ss), 0.05), 1e-6)
-            ok_m = (not fell) and (v_ss > 0.04 * self.v0)
+            is_ps = bool(md.get("pure_spin", False))
+            ok_m = (not fell) and ((om_par_ss > 0.35 / max(self.tau0, 1e-3)) if is_ps else (v_ss > 0.04 * self.v0))
+            prim_val = om_par_ss if is_ps else v_ss
+            prim_unit = "rad/s" if is_ps else "m/s"
 
             rec = {
                 "mode_id": ki,
                 "name": md["name"],
-                "primary_value": round(v_ss if ok_m else 0.0, 4),
-                "primary_unit": "m/s",
+                "pure_spin": is_ps,
+                "primary_value": round(prim_val if ok_m else 0.0, 4),
+                "primary_unit": prim_unit,
                 "sustained_free_floor": bool(ok_m),
                 "steady_v_mps": round(v_ss, 4),
+                "steady_omega_par_rad_s": round(om_par_ss, 4),
                 "travel_m": round(dx_tot, 2),
                 "duration_s": round(T_v * dt, 1),
                 "mean_z_m": round(mz, 3),
                 "min_z_m": round(minz, 3),
                 "mean_omega_mag_rad_s": round(mean_om_mag, 2),
+                "mean_pain": round(mean_pain, 4),
                 "mean_e3_up_dot": round(mean_e3_up, 3),
                 "cot": round(cot, 3),
             }
             summaries.append(rec)
-            ttl = f"[{ki:02d} {md['name']} | {explorer.kind}] v={v_ss:.2f}m/s ({dx_tot:+.1f}m/{T_v*dt:.0f}s)"
-            sub = f"meanZ={mz:.2f}m (minZ={minz:.2f}m) | |omega|={mean_om_mag:.2f}rad/s | e3.up={mean_e3_up:+.2f} | CoT={cot:.2f}"
+            if is_ps:
+                ttl = f"[{ki:02d} {md['name']} | {explorer.kind}] omega={om_par_ss:.2f}rad/s ({om_par_ss*T_v*dt*180/math.pi:.0f}deg/{T_v*dt:.0f}s) {'[OK]' if ok_m else '[FELL]'}"
+            else:
+                ttl = f"[{ki:02d} {md['name']} | {explorer.kind}] v={v_ss:.2f}m/s ({dx_tot:+.1f}m/{T_v*dt:.0f}s) {'[OK]' if ok_m else '[FELL]'}"
+            sub = f"meanZ={mz:.2f}m (minZ={minz:.2f}m) | |omega|={mean_om_mag:.2f}rad/s | pain={mean_pain:.2f} | CoT={cot:.2f} (mn={self.motor_noise},sn={self.sensor_noise})"
             entries.append({
                 "id": ki, "qpos": q_seq, "pt": c_seq, "tgt": c_seq,
                 "category": md["name"], "title": ttl, "subtitle": sub, "steps": T_v,

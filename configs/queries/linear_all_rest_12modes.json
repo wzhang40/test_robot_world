@@ -1,0 +1,18 @@
+{
+  "name": "linear_all_rest_12modes",
+  "description": "Step 8: Universal morphology-blind non-rotating linear locomotion modes across upright, inverted, side, prone, and supine attitudes x high/low height regimes.",
+  "modes": [
+    {"name": "01_upright_fwd_high",   "up": "+rest_up",   "forward": "+rest_fwd",  "spin": "none", "height": "high"},
+    {"name": "02_upright_fwd_low",    "up": "+rest_up",   "forward": "+rest_fwd",  "spin": "none", "height": "low"},
+    {"name": "03_upright_back_high",  "up": "+rest_up",   "forward": "-rest_fwd",  "spin": "none", "height": "high"},
+    {"name": "04_upright_back_low",   "up": "+rest_up",   "forward": "-rest_fwd",  "spin": "none", "height": "low"},
+    {"name": "05_upright_side_high",  "up": "+rest_up",   "forward": "+rest_side", "spin": "none", "height": "high"},
+    {"name": "06_upright_side_low",   "up": "+rest_up",   "forward": "+rest_side", "spin": "none", "height": "low"},
+    {"name": "07_inverted_fwd_high",  "up": "-rest_up",   "forward": "+rest_fwd",  "spin": "none", "height": "high"},
+    {"name": "08_inverted_back_high", "up": "-rest_up",   "forward": "-rest_fwd",  "spin": "none", "height": "high"},
+    {"name": "09_prone_headfirst",    "up": "-rest_fwd",  "forward": "+rest_up",   "spin": "none", "height": "any"},
+    {"name": "10_prone_feetfirst",    "up": "+rest_fwd",  "forward": "-rest_up",   "spin": "none", "height": "any"},
+    {"name": "11_supine_feetfirst",   "up": "-rest_fwd",  "forward": "-rest_up",   "spin": "none", "height": "any"},
+    {"name": "12_sidelying_fwd",      "up": "+rest_side", "forward": "+rest_fwd",  "spin": "none", "height": "any"}
+  ]
+}

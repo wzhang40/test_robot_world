@@ -148,8 +148,7 @@ def posture_bolted_up_vector(
     d = mujoco.MjData(model)
     d.qpos[:] = np.asarray(q, dtype=np.float64)
     mujoco.mj_forward(model, d)
-    R_bolt = d.xmat[int(basis.bolted_body_id)].reshape(3, 3)
-    R_basis_world = R_bolt @ basis.R_bolt_to_basis  # columns are (e1, e2, e3) in world frame
+    R_basis_world = basis.body_rot_world_cpu(d)
     com = np.sum(d.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0)
     return R_basis_world, float(np.dot(com, n0))
 
@@ -380,34 +379,62 @@ def main() -> None:
     calm_ranked = emp_rep["intrinsic_standby_by_regime"]["CALM_PRECISION"]
     storm_ranked = emp_rep["intrinsic_standby_by_regime"]["VIOLENT_STORM_MALFUNCTION"]
 
-    # Select Primary Ready (s_ready+): highest BIOLOGICAL_ATHLETIC utility with stability >= 0.50 (or overall #1 if none >= 0.50)
-    stable_ath = [r for r in ath_ranked if float(r["stability_under_noise"]) >= 0.50] or ath_ranked
-    max_elev_bank = max((float(r["body_elev_m"]) for r in stable_ath), default=0.0)
-    # Prefer elevated athletic stance (within top utility tier) over flat lying if an elevated stable stance exists
-    elev_ath = [
-        r for r in stable_ath
-        if float(r["body_elev_m"]) >= 0.55 * max_elev_bank and float(r["utility"]) >= float(stable_ath[0]["utility"]) - 0.35
-    ]
-    ready_plus_info = elev_ath[0] if elev_ath else stable_ath[0]
-    p_plus = stat_p[int(ready_plus_info["posture_idx"])]
+    # Map posture_idx -> utility across regimes (supplementing postures outside top-10 JSON slice by elevation & hold duration)
+    calm_map = {int(r["posture_idx"]): r for r in calm_ranked}
+    ath_map = {int(r["posture_idx"]): r for r in ath_ranked}
 
-    R_plus_world, com_plus_z = posture_bolted_up_vector(cpu_env.model, basis, p_plus["q"], ws_frame["n0"])
-    # Identify which signed bolted principal axis (+-e_1, +-e_2, +-e_3) points most strongly along world +n0 in Ready+
-    dots_n0 = R_plus_world.T @ ws_frame["n0"]  # (3,)
+    def _combined_util(idx_p: int) -> float:
+        uc = float(calm_map[idx_p]["utility"]) if idx_p in calm_map else (1.5 * float(stat_p[idx_p].get("body_elev_m", 0.0)) / max(L, 1e-4))
+        ua = float(ath_map[idx_p]["utility"]) if idx_p in ath_map else (0.7 * uc)
+        return 0.65 * uc + 0.35 * ua
+
+    def _info_for(idx_p: int) -> dict[str, Any]:
+        if idx_p in calm_map:
+            info = dict(calm_map[idx_p])
+            info["utility"] = round(_combined_util(idx_p), 4)
+            return info
+        if idx_p in ath_map:
+            return dict(ath_map[idx_p])
+        p_o = stat_p[idx_p]
+        return {
+            "posture_idx": idx_p,
+            "label": p_o["label"],
+            "g_name": p_o["g_name"],
+            "g_local": int(p_o["g_local"]),
+            "body_elev_m": round(float(p_o.get("body_elev_m", 0.0)), 3),
+            "empowerment_bits": 5.0,
+            "stability_under_noise": 1.0,
+            "utility": round(_combined_util(idx_p), 4),
+        }
+
+    # Determine canonical local "up" axis from the tallest verified F=0 equilibrium (100% body-blind)
+    tallest_idx = max(range(len(stat_p)), key=lambda i: float(stat_p[i].get("body_elev_m", 0.0)))
+    R_tall_w, _ = posture_bolted_up_vector(cpu_env.model, basis, stat_p[tallest_idx]["q"], ws_frame["n0"])
+    dots_n0 = R_tall_w.T @ ws_frame["n0"]
     up_ax_idx = int(np.argmax(np.abs(dots_n0)))
     up_ax_sgn = 1.0 if float(dots_n0[up_ax_idx]) >= 0.0 else -1.0
     a_up_local = np.zeros(3, dtype=np.float32)
     a_up_local[up_ax_idx] = up_ax_sgn
 
-    #Classify all postures' vertical alignment with s_ready+'s local upward axis `a_up_local`
+    # Partition ALL verified F=0 postures in stat_p into Upright (`align > +0.42`) and Inverted (`align < -0.42`)
+    upright_idxs: list[int] = []
     inv_candidates: list[tuple[dict[str, Any], dict[str, Any], float]] = []
-    for r_item in ath_ranked:
-        p_cand = stat_p[int(r_item["posture_idx"])]
+    for idx_p, p_cand in enumerate(stat_p):
         R_cw, _ = posture_bolted_up_vector(cpu_env.model, basis, p_cand["q"], ws_frame["n0"])
-        up_world_c = R_cw @ a_up_local
-        align = float(np.dot(up_world_c, ws_frame["n0"]))
-        if align < -0.42:
-            inv_candidates.append((r_item, p_cand, align))
+        align = float(np.dot(R_cw @ a_up_local, ws_frame["n0"]))
+        if align > 0.42:
+            upright_idxs.append(idx_p)
+        elif align < -0.42:
+            inv_candidates.append((_info_for(idx_p), p_cand, align))
+
+    cand_up = upright_idxs if upright_idxs else list(range(len(stat_p)))
+    max_up_elev = max((float(stat_p[i].get("body_elev_m", 0.0)) for i in cand_up), default=0.0)
+    # Among elevated upright zero-force postures (>= 60% of max upright elevation), pick highest intrinsic empowerment utility!
+    elev_up = [i for i in cand_up if float(stat_p[i].get("body_elev_m", 0.0)) >= 0.60 * max_up_elev] or cand_up
+    best_up_idx = max(elev_up, key=_combined_util)
+    p_plus = stat_p[best_up_idx]
+    ready_plus_info = _info_for(best_up_idx)
+    _, com_plus_z = posture_bolted_up_vector(cpu_env.model, basis, p_plus["q"], ws_frame["n0"])
 
     has_static_inv_ready = len(inv_candidates) > 0
     if has_static_inv_ready:

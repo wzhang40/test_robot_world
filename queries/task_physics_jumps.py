@@ -26,6 +26,8 @@ from queries.minimal_physics_jumps import (
     build_jump_obs_cpu,
     build_jump_obs_gpu,
     build_neutral_standing_seed,
+    geom_vertical_center_cpu,
+    geom_vertical_half_cpu,
     infer_floor_offset_cpu,
     render_jump_filmstrip_row,
     rollout_jump_fp64_cpu,
@@ -48,6 +50,11 @@ class PhysicsJumpsTask:
         episode_steps: int = 200,
         focus_jump: int | None = None,
         num_branches: int = 6,
+        init_posture_path: str | None = None,
+        ready_key: str = "ready_upright",
+        motor_noise: float = 0.0,
+        sensor_noise: float = 0.0,
+        pain_weight: float = 0.0,
         gamma: float = 0.999,
         gae_lam: float = 0.97,
         device: torch.device | None = None,
@@ -56,6 +63,11 @@ class PhysicsJumpsTask:
         self.device = device or torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
         self.envs_per_mode = int(envs_per_mode)
         self.episode_steps = int(episode_steps)
+        self.motor_noise = float(motor_noise)
+        self.sensor_noise = float(sensor_noise)
+        self.pain_weight = float(pain_weight)
+        self.init_posture_path = init_posture_path
+        self.ready_key = ready_key
         self.gamma = float(gamma)
         self.gae_lam = float(gae_lam)
 
@@ -98,9 +110,25 @@ class PhysicsJumpsTask:
 
         self.u_front, self.l_left, self.n0_up = infer_world_frame(self.cpu_ref.model)
         self.z_floor = infer_floor_offset_cpu(self.cpu_ref.model, robot_bids, self.n0_up)
-        self.q_seed, self.v_seed, self.a_seed, self.z_init = build_neutral_standing_seed(
-            self.cpu_ref, robot_bids, self.phys_gids, self.n0_up, self.z_floor
-        )
+        if init_posture_path is not None:
+            rck = torch.load(init_posture_path, map_location="cpu", weights_only=False)
+            rp = rck[ready_key]
+            self.q_seed = np.asarray(rp["q"], dtype=np.float32).copy()
+            self.v_seed = np.asarray(rp["v"], dtype=np.float32).copy()
+            self.a_seed = np.asarray(rp["a"], dtype=np.float32).copy()
+            m, d = self.cpu_ref.model, self.cpu_ref.data
+            d.qpos[:] = self.q_seed.astype(np.float64)
+            d.qvel[:] = self.v_seed.astype(np.float64)
+            mujoco.mj_forward(m, d)
+            com0 = np.sum(d.xipos[self.basis.body_ids] * self.basis.body_masses_norm[:, None], axis=0)
+            zc0 = float(com0 @ self.n0_up) - self.z_floor
+            zm0 = max((geom_vertical_center_cpu(m, d, g, self.n0_up) - self.z_floor) + geom_vertical_half_cpu(m, d, g, self.n0_up) for g in self.phys_gids)
+            zl0 = max(0.0, min((geom_vertical_center_cpu(m, d, g, self.n0_up) - self.z_floor) - geom_vertical_half_cpu(m, d, g, self.n0_up) for g in self.phys_gids))
+            self.z_init = (zm0, zc0, zl0)
+        else:
+            self.q_seed, self.v_seed, self.a_seed, self.z_init = build_neutral_standing_seed(
+                self.cpu_ref, robot_bids, self.phys_gids, self.n0_up, self.z_floor
+            )
 
         par_err = verify_gpu_cpu_jump_parity(
             robot, self.basis, self.phys_gids, self.u_front, self.l_left, self.n0_up,
@@ -110,7 +138,7 @@ class PhysicsJumpsTask:
 
         self.gpu_env = UniversalMjWarpEnv(
             robot=robot, num_envs=self.N, frame_skip=10, action_smoothing=0.55,
-            motor_noise=0.0, sensor_noise=0.0, device=str(self.device),
+            motor_noise=self.motor_noise, sensor_noise=self.sensor_noise, device=str(self.device),
         )
         self.tracker = SubstepJumpTrackerGPU(
             self.gpu_env, self.basis, self.phys_gids, self.u_front, self.l_left, self.n0_up,
@@ -196,6 +224,9 @@ class PhysicsJumpsTask:
 
         cur_score = self.tracker.compute_dimensionless_scores(self.k_obj_env, self.L, self.tau0)
         rew = torch.where(bad, torch.zeros_like(cur_score), torch.clamp(cur_score - self.prev_score, min=0.0))
+        if self.pain_weight > 0.0:
+            cp, lp = self.gpu_env.compute_normal_pain()
+            rew = rew * torch.exp(-self.pain_weight * (cp + lp))
         self.prev_score = cur_score
 
         self.timer = self.timer + 1
@@ -252,7 +283,10 @@ class PhysicsJumpsTask:
     def evaluate_fp64_cpu(
         self, ac: ModularActorCritic, explorer: ExplorationController
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Image.Image, dict[str, Any]]:
-        env = BlindRobotEnv(robot=self.robot, max_steps=0, frame_skip=10, action_smoothing=0.55, randomize_reset=False)
+        env = BlindRobotEnv(
+            robot=self.robot, max_steps=0, frame_skip=10, action_smoothing=0.55,
+            sensor_noise=self.sensor_noise, randomize_reset=False,
+        )
         env.reset(seed=0)
         dt = float(env.model.opt.timestep * env.frame_skip)
         rend = mujoco.Renderer(env.model, height=172, width=235)
@@ -282,7 +316,8 @@ class PhysicsJumpsTask:
 
             res = rollout_jump_fp64_cpu(
                 env, self.basis, self.phys_gids, self.u_front, self.l_left, self.n0_up, self.z_floor,
-                self.L, self.v0, self.tau0, self.q_seed, self.v_seed, self.a_seed, self.episode_steps, _pol_k, obj_id=oid,
+                self.L, self.v0, self.tau0, self.q_seed, self.v_seed, self.a_seed, self.episode_steps, _pol_k,
+                obj_id=oid, motor_noise=self.motor_noise,
             )
             val = float(res[metric_keys[oid]])
             pk_tick = int(res["peak_ticks"][oid])
@@ -301,13 +336,14 @@ class PhysicsJumpsTask:
                 "longest_air_time_s": round(res["completed_air_time"], 4),
                 "farthest_air_com_m": round(res["completed_air_com"], 4),
                 "farthest_contact_gap_m": round(res["best_con_gap"], 4),
+                "mean_pain": round(res.get("mean_pain", 0.0), 4),
                 "peak_time_s": round(pk_tick * dt, 2),
             }
             summaries.append(rec)
             ttl = f"[{ki:02d} {sp['name']} | {explorer.kind}] peak={val:.3f} {sp['unit']} (at t={pk_tick*dt:.2f}s)"
             sub = (
                 f"z_max={res['best_z_max']:.2f}m | z_CoM={res['best_z_com']:.2f}m | z_min={res['best_z_min']:.2f}m | "
-                f"t_air={res['completed_air_time']:.3f}s | d_CoM={res['completed_air_com']:.2f}m | gap={res['best_con_gap']:.2f}m"
+                f"t_air={res['completed_air_time']:.3f}s | gap={res['best_con_gap']:.2f}m | pain={res.get('mean_pain',0.0):.2f} (mn={self.motor_noise},sn={self.sensor_noise})"
             )
             entries.append({
                 "id": ki, "qpos": res["q_seq"], "pt": res["c_seq"], "tgt": res["c_seq"],

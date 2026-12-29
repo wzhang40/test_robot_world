@@ -428,6 +428,7 @@ def build_modes_from_xml_and_json(
             "spin_token": sp,
             "height_token": h_band,
             "is_spin": is_spin,
+            "pure_spin": bool(ms.get("pure_spin", False)),
             "a_up": a_up.astype(np.float32),
             "a_fwd": a_fwd.astype(np.float32),
             "b_lock": b_lock.astype(np.float32),
@@ -478,7 +479,7 @@ def build_direct_obs_gpu(
     """100% Real Onboard Observation (`base_obs + 13` dims, zero virtual tube/bubble state):
       `[base_obs, g_body (3), u_body (3), v_body / v0 (3), tanh(0.5 * omega_b * tau0) (3), h / L (1)]`
     """
-    base_obs = torch.nan_to_num(gpu_env._read_obs_clean(), nan=0.0)
+    base_obs = torch.nan_to_num(gpu_env.get_obs(apply_noise=(gpu_env.sensor_noise > 0.0)), nan=0.0)
     Rb = basis.body_rot_world_gpu(gpu_env, R_b2c_gpu)
     Rb_T = Rb.transpose(1, 2)
     gb = torch.matmul(Rb_T, (-n0_t).expand(Rb.shape[0], 3).unsqueeze(-1)).squeeze(-1)
@@ -531,6 +532,7 @@ def compute_direct_mode_reward_gpu(
     h_scale_env: torch.Tensor,
     v0: float,
     cot_weight: float = 0.0,
+    pure_spin_env: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Pure first-principles `192`-mode reward: `r = (max(0, v_par) / v0) * niche_gate` (`r_fall = 0`)."""
     h_now = (com_now * n0_t).sum(dim=-1)
@@ -561,16 +563,23 @@ def compute_direct_mode_reward_gpu(
     om_perp = torch.sqrt(torch.clamp((omega_b_tau0 * omega_b_tau0).sum(dim=-1) - om_par * om_par, min=0.0))
     perp_exc = torch.clamp(om_perp - 0.55 * torch.clamp(om_par, min=0.0) - 1.85, min=0.0)
     spin_drive = torch.clamp(om_par / 0.70, min=0.0, max=1.0)
-    gate_sp = torch.exp(-5.0 * (ax_def * ax_def + 1.6 * h_def * h_def) - 1.0 * (perp_exc * perp_exc)) * spin_drive
+    gate_ax_only = torch.exp(-5.0 * (ax_def * ax_def + 1.6 * h_def * h_def) - 1.0 * (perp_exc * perp_exc))
+    gate_sp = gate_ax_only * spin_drive
     out_sp = (ax_dot < 0.32) | collapsed_h
 
     niche_gate = torch.where(is_spin_env, gate_sp, gate_att)
     out_niche = torch.where(is_spin_env, out_sp, out_att)
 
-    # 3) Pure displacement-rate objective (`xfrc === 0`, 0 alive bonus, 0 fall cliff, 0 additive shaping):
+    # 3) Pure displacement-rate OR pure angular-rate objective (`xfrc === 0`, 0 alive bonus, 0 fall cliff, 0 additive shaping):
     vcom_h = vcom_now - (vcom_now * n0_t).sum(dim=-1, keepdim=True) * n0_t
     v_par = (vcom_h * u_front_env).sum(dim=-1)
-    rew = torch.clamp(v_par / max(v0, 1e-4), min=0.0) * niche_gate
+    rew_loco = torch.clamp(v_par / max(v0, 1e-4), min=0.0) * niche_gate
+    if pure_spin_env is not None:
+        rew_spin_only = torch.clamp(om_par, min=0.0) * gate_ax_only
+        rew = torch.where(pure_spin_env, rew_spin_only, rew_loco)
+        niche_gate = torch.where(pure_spin_env, gate_ax_only, niche_gate)
+    else:
+        rew = rew_loco
     if cot_weight > 0.0:
         rew = rew - float(cot_weight) * power_norm
     return rew, niche_gate, out_niche

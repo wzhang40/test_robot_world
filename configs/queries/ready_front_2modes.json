@@ -1,0 +1,8 @@
+{
+  "name": "ready_front_2modes",
+  "description": "Step 4: Fastest forward motion facing front from Ready stance (both upright high-CoM bipedal running/walking and height-unrestricted front-facing crouch/waddle), respecting all hardware limits and noise.",
+  "modes": [
+    {"name": "01_ready_front_high", "up": "+rest_up", "forward": "+rest_fwd", "spin": "none", "height": "high"},
+    {"name": "02_ready_front_any",  "up": "+rest_up", "forward": "+rest_fwd", "spin": "none", "height": "any"}
+  ]
+}

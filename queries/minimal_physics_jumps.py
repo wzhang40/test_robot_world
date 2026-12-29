@@ -89,7 +89,18 @@ def geom_vertical_half_cpu(model: mujoco.MjModel, data: mujoco.MjData, g: int, n
         return float(sz[0]) * rx + float(sz[1]) * ry + float(sz[2]) * rz
     if gt == int(mujoco.mjtGeom.mjGEOM_ELLIPSOID):
         return math.sqrt((float(sz[0]) * rx) ** 2 + (float(sz[1]) * ry) ** 2 + (float(sz[2]) * rz) ** 2)
+    if gt == int(mujoco.mjtGeom.mjGEOM_MESH):
+        ab = model.geom_aabb[g]
+        return float(ab[3]) * rx + float(ab[4]) * ry + float(ab[5]) * rz
     return float(model.geom_rbound[g])
+
+
+def geom_vertical_center_cpu(model: mujoco.MjModel, data: mujoco.MjData, g: int, n0: np.ndarray) -> float:
+    gp = data.geom_xpos[g]
+    if int(model.geom_type[g]) == int(mujoco.mjtGeom.mjGEOM_MESH):
+        R = data.geom_xmat[g].reshape(3, 3)
+        gp = gp + R @ model.geom_aabb[g, :3]
+    return float(gp @ n0)
 
 
 def infer_floor_offset_cpu(model: mujoco.MjModel, robot_bids: set[int], n0: np.ndarray) -> float:
@@ -127,7 +138,7 @@ def build_neutral_standing_seed(
     d.qpos[:] = q
     d.qvel[:] = 0.0
     mujoco.mj_forward(m, d)
-    z_bot = min((float(d.geom_xpos[g] @ n0) - z_floor) - geom_vertical_half_cpu(m, d, g, n0) for g in phys_gids)
+    z_bot = min((geom_vertical_center_cpu(m, d, g, n0) - z_floor) - geom_vertical_half_cpu(m, d, g, n0) for g in phys_gids)
     if cpu_env._root_freejoint_name:
         qa = int(m.joint(cpu_env._root_freejoint_name).qposadr[0])
         q[qa : qa + 3] -= z_bot * n0
@@ -150,8 +161,8 @@ def build_neutral_standing_seed(
     bm = bm / max(float(np.sum(bm)), 1e-8)
     com0 = np.sum(d.xipos[b_list] * bm[:, None], axis=0)
     z_com0 = float(com0 @ n0) - z_floor
-    z_max0 = max((float(d.geom_xpos[g] @ n0) - z_floor) + geom_vertical_half_cpu(m, d, g, n0) for g in phys_gids)
-    z_min0 = max(0.0, min((float(d.geom_xpos[g] @ n0) - z_floor) - geom_vertical_half_cpu(m, d, g, n0) for g in phys_gids))
+    z_max0 = max((geom_vertical_center_cpu(m, d, g, n0) - z_floor) + geom_vertical_half_cpu(m, d, g, n0) for g in phys_gids)
+    z_min0 = max(0.0, min((geom_vertical_center_cpu(m, d, g, n0) - z_floor) - geom_vertical_half_cpu(m, d, g, n0) for g in phys_gids))
     return q_seed, v_seed, a0, (z_max0, z_com0, z_min0)
 
 
@@ -219,6 +230,8 @@ def _update_jump_substep_metrics_kernel(
     geom_types: wp.array(dtype=int),
     geom_sizes: wp.array(dtype=wp.vec3),
     geom_rbounds: wp.array(dtype=float),
+    geom_aabb_centers: wp.array(dtype=wp.vec3),
+    geom_aabb_halves: wp.array(dtype=wp.vec3),
     n_bodies: int,
     n_geoms: int,
     n0: wp.vec3,
@@ -304,6 +317,11 @@ def _update_jump_substep_metrics_kernel(
             hg = sz[0] * rx + sz[1] * ry + sz[2] * rz
         elif gt == 4:    # mjGEOM_ELLIPSOID
             hg = wp.sqrt((sz[0] * rx) * (sz[0] * rx) + (sz[1] * ry) * (sz[1] * ry) + (sz[2] * rz) * (sz[2] * rz))
+        elif gt == 7:    # mjGEOM_MESH
+            ac = geom_aabb_centers[gi]
+            ah = geom_aabb_halves[gi]
+            gp = gp + rx_vec * ac[0] + ry_vec * ac[1] + rz_vec * ac[2]
+            hg = ah[0] * rx + ah[1] * ry + ah[2] * rz
 
         gz = wp.dot(gp, n0) - z_floor
         if gz + hg > z_hi:
@@ -432,6 +450,8 @@ class SubstepJumpTrackerGPU:
         g_types = np.array([int(m.geom_type[g]) for g in phys_gids], dtype=np.int32)
         g_sizes = np.array([m.geom_size[g, :3] for g in phys_gids], dtype=np.float32)
         g_rbounds = np.array([float(m.geom_rbound[g]) for g in phys_gids], dtype=np.float32)
+        g_aabb_c = np.array([m.geom_aabb[g, 0:3] for g in phys_gids], dtype=np.float32)
+        g_aabb_h = np.array([m.geom_aabb[g, 3:6] for g in phys_gids], dtype=np.float32)
 
         self.is_rob_g_wp = wp.array(is_rob_g, dtype=int, device=self.wp_dev)
         self.rbids_wp = wp.array(np.asarray(basis.body_ids, dtype=np.int32), dtype=int, device=self.wp_dev)
@@ -440,6 +460,8 @@ class SubstepJumpTrackerGPU:
         self.gtypes_wp = wp.array(g_types, dtype=int, device=self.wp_dev)
         self.gsizes_wp = wp.array(g_sizes, dtype=wp.vec3, device=self.wp_dev)
         self.grbounds_wp = wp.array(g_rbounds, dtype=float, device=self.wp_dev)
+        self.gaabbc_wp = wp.array(g_aabb_c, dtype=wp.vec3, device=self.wp_dev)
+        self.gaabbh_wp = wp.array(g_aabb_h, dtype=wp.vec3, device=self.wp_dev)
 
         self.n_bodies = len(basis.body_ids)
         self.n_geoms = len(phys_gids)
@@ -542,6 +564,7 @@ class SubstepJumpTrackerGPU:
             inputs=[
                 d.xipos, d.geom_xpos, d.geom_xquat,
                 self.rbids_wp, self.bmass_wp, self.pgids_wp, self.gtypes_wp, self.gsizes_wp, self.grbounds_wp,
+                self.gaabbc_wp, self.gaabbh_wp,
                 self.n_bodies, self.n_geoms, self.n0_wp, self.uf_wp, self.ll_wp,
                 self.z_floor, self.dt_sub, self.settle_substeps,
                 self._wp_sub_has, self._wp_umin, self._wp_umax, self._wp_vmin, self._wp_vmax,
@@ -613,6 +636,8 @@ class SubstepJumpTrackerGPU:
         """Advance `frame_skip` `250 Hz` substeps with exact contact/jump tracking -> `bad_mask` `(N,)`."""
         ge = self.gpu_env
         act = torch.clamp(action.to(self.device, dtype=torch.float32), -1.0, 1.0)
+        if ge.motor_noise > 0.0:
+            act = torch.clamp(act + ge.motor_noise * torch.randn_like(act), -1.0, 1.0)
         alpha = ge.action_smoothing
         ge.smoothed_action = (1.0 - alpha) * ge.smoothed_action + alpha * act
         ctrl_vals = ge._ctrl_low + 0.5 * (ge.smoothed_action + 1.0) * (ge._ctrl_high - ge._ctrl_low)
@@ -672,7 +697,7 @@ def build_jump_obs_gpu(
     """100% Markovian Onboard Observation (`base_obs + 15` dims, zero virtual targets):
       `[base_obs, g_body (3), u_body (3), v_body / v0 (3), tanh(0.5 * omega_b * tau0) (3), h / L (1), time_rem (1), best_M_t (1)]`
     """
-    base_obs = torch.nan_to_num(gpu_env._read_obs_clean(), nan=0.0)
+    base_obs = torch.nan_to_num(gpu_env.get_obs(apply_noise=(gpu_env.sensor_noise > 0.0)), nan=0.0)
     Rb = basis.body_rot_world_gpu(gpu_env, R_b2c_gpu)
     Rb_T = Rb.transpose(1, 2)
     gb = torch.matmul(Rb_T, (-n0_t).expand(Rb.shape[0], 3).unsqueeze(-1)).squeeze(-1)
@@ -728,6 +753,7 @@ def rollout_jump_fp64_cpu(
     ep_steps: int,
     policy_fn: Any,
     obj_id: int = 0,
+    motor_noise: float = 0.0,
 ) -> dict[str, Any]:
     """Exact `250 Hz` substep `fp64` CPU rollout (`xfrc_applied === 0.0`) mirroring `SubstepJumpTrackerGPU`."""
     m, d = env.model, env.data
@@ -780,8 +806,8 @@ def rollout_jump_fp64_cpu(
 
     com0 = np.sum(d.xipos[basis.body_ids] * basis.body_masses_norm[:, None], axis=0)
     z_com0 = float(com0 @ n0_up) - z_floor
-    z_max0 = max((float(d.geom_xpos[g] @ n0_up) - z_floor) + geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids)
-    z_min0 = max(0.0, min((float(d.geom_xpos[g] @ n0_up) - z_floor) - geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids))
+    z_max0 = max((geom_vertical_center_cpu(m, d, g, n0_up) - z_floor) + geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids)
+    z_min0 = max(0.0, min((geom_vertical_center_cpu(m, d, g, n0_up) - z_floor) - geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids))
 
     best_z_max, tick_z_max = z_max0, 0
     best_z_com, tick_z_com = z_com0, 0
@@ -811,6 +837,8 @@ def rollout_jump_fp64_cpu(
     Rb_p = basis.body_rot_world_cpu(d).copy()
     prev_com_z_sub = z_com0
     best_up_vz = 0.0
+    rng_mn = np.random.default_rng(2026 + int(obj_id))
+    pain_sum = 0.0
 
     def _cpu_dimless_score() -> float:
         L_s, t_s = max(L, 1e-4), max(tau0, 1e-4)
@@ -839,6 +867,8 @@ def rollout_jump_fp64_cpu(
 
         ob_c, _ = build_jump_obs_cpu(env, basis, n0_up, u_front, cn, vc, wb, time_rem, cur_m_norm, z_floor, L, v0)
         act = np.clip(np.asarray(policy_fn(t, ob_c), dtype=np.float64), -1.0, 1.0)
+        if motor_noise > 0.0:
+            act = np.clip(act + float(motor_noise) * rng_mn.normal(size=act.shape), -1.0, 1.0)
 
         alpha = env.action_smoothing
         env._smoothed_action = (1.0 - alpha) * env._smoothed_action + alpha * act
@@ -858,8 +888,8 @@ def rollout_jump_fp64_cpu(
                 best_up_vz = vz_sub
             com_uv = np.array([float(com_s @ u_front), float(com_s @ l_left)], dtype=np.float64)
 
-            z_hi = max((float(d.geom_xpos[g] @ n0_up) - z_floor) + geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids)
-            z_lo = max(0.0, min((float(d.geom_xpos[g] @ n0_up) - z_floor) - geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids))
+            z_hi = max((geom_vertical_center_cpu(m, d, g, n0_up) - z_floor) + geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids)
+            z_lo = max(0.0, min((geom_vertical_center_cpu(m, d, g, n0_up) - z_floor) - geom_vertical_half_cpu(m, d, g, n0_up) for g in phys_gids))
             tick_hi = max(tick_hi, z_hi)
             tick_lo = min(tick_lo, z_lo)
 
@@ -938,6 +968,8 @@ def rollout_jump_fp64_cpu(
         air_seq[t] = any_air_in_tick
         zmax_seq[t] = float(tick_hi)
         zmin_seq[t] = float(max(0.0, tick_lo))
+        cp_t, lp_t = env.compute_normal_pain()
+        pain_sum += float(cp_t + lp_t)
 
     return {
         "best_z_max": float(best_z_max),
@@ -950,6 +982,7 @@ def rollout_jump_fp64_cpu(
         "best_air_com": float(best_air_com),
         "completed_air_com": float(best_completed_air_com),
         "best_con_gap": float(best_con_gap),
+        "mean_pain": float(pain_sum / max(ep_steps, 1)),
         "peak_ticks": [tick_z_max, tick_z_com, tick_z_min, tick_air_time, tick_air_com, tick_con_gap],
         "q_seq": q_seq,
         "c_seq": c_seq,
