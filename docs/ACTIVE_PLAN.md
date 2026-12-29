@@ -24,12 +24,13 @@ Test true zero-prior body-generality on two real-world robot designs spanning a 
 - Strip non-blind sensors (`framequat`, `velocimeter`, `subtreeangmom`); use only `BlindRobotEnv` 3-axis accelerometer + 3-axis gyro + full-body tactile skin + joint proprioception.
 - Ensure `BlindRobotEnv` tactile skin AABB wraps `mjGEOM_MESH` collision hulls accurately, run `< 1e-4` GPU (`MJWarp`) vs `fp64` CPU parity checks, and visually inspect initial renders.
 
-## Step 1 — Multi-Geom Hang-and-Hold (`F_ext -> 0`) Across Body Parts & Nearby 3D Space
-- Run `core/general_hang_rl_core.py` Stage-1 Multi-Geom Static-Hang Discovery across all physical collision geoms and nearby 3D workspace targets (probing both upright and inverted basins), verifying `>= 2.0 s` (`50` ticks) zero-force holds (`xfrc_applied === 0`) on `fp64` CPU.
+## Step 1 — Multi-Geom Hang-and-Hold (`F_ext -> 0`) Uniformly Across `(3 L)^3` Space
+- Sample `(body_geom, target_xyz, SO(3)_orientation)` **strictly uniformly** inside the nearby `(3 L)^3` workspace (`x, y in [-1.5 L, +1.5 L]`, `z in [0, 3.0 L]` above floor, uniform over all `G` physical collision geoms and uniform `SO(3)` initial orientations; `14` waves × `32` parallel jobs × `256` splines = **`448` uniform 3D probes per robot**).
+- **Keep ONLY postures verified to hold with strictly zero external force (`xfrc_applied === 0.0`)** for `>= 1.68 s` (`42` calm non-drifting ticks within `pos_tol`) on `fp64` CPU (zero synthetic resting seeds, zero height-band buckets; unreachable mid-air points in `(3 L)^3` naturally fail when `F_cap -> 0 N`).
 - Export & test `watch.py` playable `.npz` for **both** `unitree_h1` and `microduck`.
 
 ## Step 2 — Ready Position Selection From Hang-and-Hold (`Empowerment-Ranked`)
-- Run `core/standby_empowerment.py` over Step 1's zero-force posture banks under `BIOLOGICAL_ATHLETIC` noise/pain to rank and select $s_{\text{ready}}^+$ (`ready_pose.pt` + playable `.npz`) for **both** `unitree_h1` and `microduck` (falling back to calm ground/hang pose if needed).
+- Run `core/standby_empowerment.py` over Step 1's verified zero-force posture banks to select `Primary Ready` ($s_{\text{ready}}^+$, upright `e_rest_up · n_0 > +0.42`) and `Inverted Ready` ($s_{\text{ready}}^-$, upside-down `e_rest_up · n_0 < -0.42`) for **both** `unitree_h1` and `microduck` (falling back to random inverted hang/lying seed in Step 7 only if `0` static inverted `F_ext === 0` holds exist).
 
 ## Step 3 — Closed-Loop Recovery to Ready Position From Any Position
 - Train `ModularActorCritic` PPO + `1/f` `pink_adaptive` exploration (`queries/task_recovery.py`) from diverse floor drops (`40%`), Step-1 hang states (`40%`), and perturbed Ready (`20%`) under hardware limits & noise for **both** `unitree_h1` and `microduck`.

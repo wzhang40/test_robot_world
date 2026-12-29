@@ -122,20 +122,66 @@ def render_scaled_filmstrip_row(
     return row_img
 
 
-def make_world_aligned_face_seed(
+def make_uniform_so3_hang_seed(
     cpu_env: BlindRobotEnv,
     q_ref: np.ndarray,
     hang_mj_gid: int,
     target_xyz: np.ndarray,
-    face_idx: int,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """Place root body aligned directly to one of 6 world-orthogonal SO(3) cube faces (0=upright, 1=upside-down, 2..5=sides/prone/supine)."""
-    q_clean = q_ref.astype(np.float32).copy()
-    if cpu_env._root_freejoint_name is not None:
-        r_qadr = int(cpu_env.model.joint(cpu_env._root_freejoint_name).qposadr[0])
-        q_clean[r_qadr + 3 : r_qadr + 7] = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
-    return make_cube_face_hang_seed(cpu_env, q_clean, hang_mj_gid, target_xyz, face_idx, rng)
+    """Sample a strictly uniform random `SO(3)` root orientation + mild joint spread placed at `target_xyz`, de-penetrated."""
+    model, data = cpu_env.model, cpu_env.data
+    has_fj = cpu_env._root_freejoint_name is not None
+    r_qadr = int(model.joint(cpu_env._root_freejoint_name).qposadr[0]) if has_fj else 0
+    j_qadrs = [int(model.joint(n).qposadr[0]) for n in cpu_env._joint_names]
+    j_low, j_high, j_lim = cpu_env._jnt_low, cpu_env._jnt_high, cpu_env._jnt_limited
+
+    q = q_ref.astype(np.float64).copy()
+    if has_fj:
+        uq = rng.normal(size=4)
+        uq /= max(float(np.linalg.norm(uq)), 1e-8)
+        q[r_qadr + 3 : r_qadr + 7] = uq
+    for ji, adr in enumerate(j_qadrs):
+        if j_lim[ji]:
+            mid = 0.5 * (j_low[ji] + j_high[ji])
+            half = 0.5 * (j_high[ji] - j_low[ji]) * 0.35
+            q[adr] = rng.uniform(mid - half, mid + half)
+        else:
+            q[adr] = rng.uniform(-0.8, 0.8)
+
+    data.qpos[:] = q
+    data.qvel[:] = 0.0
+    mujoco.mj_forward(model, data)
+    if has_fj:
+        data.qpos[r_qadr : r_qadr + 3] += np.asarray(target_xyz, dtype=np.float64) - data.geom_xpos[hang_mj_gid]
+        resolve_penetration_along_contact_normals(model, data, r_qadr)
+    return data.qpos.astype(np.float32).copy()
+
+
+def derive_nominal_up_axis_local(cpu_env: BlindRobotEnv, basis: Any, n0: np.ndarray) -> tuple[np.ndarray, int, float]:
+    """Derive signed bolted principal axis `e_rest_up` aligned with `+n0` in the XML's nominal identity frame (`q_rel`)."""
+    m = cpu_env.model
+    d = mujoco.MjData(m)
+    q_rel = cpu_env._home_qpos.astype(np.float64).copy()
+    if cpu_env._root_freejoint_name:
+        qa = int(m.joint(cpu_env._root_freejoint_name).qposadr[0])
+        q_rel[qa : qa + 3] = 0.0
+        q_rel[qa + 3 : qa + 7] = [1.0, 0.0, 0.0, 0.0]
+    for jn in cpu_env._joint_names:
+        jid = int(m.joint(jn).id)
+        if int(m.jnt_type[jid]) == int(mujoco.mjtJoint.mjJNT_HINGE):
+            jqa = int(m.jnt_qposadr[jid])
+            lo, hi = (float(m.jnt_range[jid, 0]), float(m.jnt_range[jid, 1])) if bool(m.jnt_limited[jid]) else (-1.5, 1.5)
+            q_rel[jqa] = float(np.clip(0.0, lo, hi))
+    d.qpos[:] = q_rel
+    mujoco.mj_forward(m, d)
+    Rb_rest = basis.body_rot_world_cpu(d)
+    dots = Rb_rest.T @ n0
+    ax_idx = int(np.argmax(np.abs(dots)))
+    ax_sgn = 1.0 if float(dots[ax_idx]) >= 0.0 else -1.0
+    a_up = np.zeros(3, dtype=np.float32)
+    a_up[ax_idx] = ax_sgn
+    return a_up, ax_idx, ax_sgn
 
 
 def posture_bolted_up_vector(
@@ -183,10 +229,12 @@ def deduplicate_postures(
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Step 1 & 2: Multi-Geom Zero-Force Hang-and-Hold + Empowerment Ready Selection")
+    ap = argparse.ArgumentParser(description="Step 1 & 2: Uniform (3L)^3 Multi-Geom Zero-Force Hang-and-Hold + Empowerment Ready Selection")
     ap.add_argument("--robot", type=str, required=True)
     ap.add_argument("--save-dir", type=str, required=True)
-    ap.add_argument("--waves", type=int, default=7, help="Number of 16-job x 512-spline GPU Hang->F=0 waves")
+    ap.add_argument("--cube-scale", type=float, default=3.0, help="Uniform 3D sampling cube side in units of L ((3L)^3 default)")
+    ap.add_argument("--waves", type=int, default=10, help="Number of 64-job x 128-spline uniform (3L)^3 GPU waves (640 probes)")
+    ap.add_argument("--splines", type=int, default=128, help="Candidate splines per job (N=8192 -> M=8192//S jobs/wave)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=2026)
     args = ap.parse_args()
@@ -199,8 +247,9 @@ def main() -> None:
 
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     N = 8192
-    S = 512
-    M = N // S  # 16 parallel multi-geom jobs per wave
+    S = int(args.splines)
+    M = N // S
+    assert M * S == N, f"splines={S} must divide N={N}"
 
     cpu_env = BlindRobotEnv(robot=args.robot, max_steps=0, frame_skip=10, action_smoothing=0.55, randomize_reset=False)
     cpu_env.reset(seed=0)
@@ -218,7 +267,7 @@ def main() -> None:
     v_home = np.zeros(cpu_env.model.nv, dtype=np.float32)
     a_home = cpu_env._neutral_action.astype(np.float32).copy()
     ws_frame = infer_coord_free_workspace_frame(cpu_env.model, q_home, phys_gids)
-    ws_side = 1.25 * L
+    ws_side = float(args.cube_scale) * L  # Default (3 L)^3 uniform nearby 3D cube!
     ws_has_surf = bool(ws_frame["has_surface"])
 
     bw = float(gpu_env._body_weight_n)
@@ -227,47 +276,28 @@ def main() -> None:
     hanger = MultiGeomVirtualHangerGpuStepper(gpu_env, phys_gids[0], phys_bids[0], kp=kp_h, kd=kd_h)
 
     posture_bank: list[dict[str, Any]] = []
+    total_probed = 0
     start_wave = 1
     if args.resume and resume_pt.exists():
         ck = torch.load(resume_pt, map_location="cpu", weights_only=False)
         posture_bank = list(ck.get("posture_bank", []))
+        total_probed = int(ck.get("total_probed", 0))
         start_wave = int(ck.get("round", 0)) + 1
-        log(f"[RESUME] Loaded {len(posture_bank)} verified zero-force postures from wave {start_wave - 1}")
-    else:
-        # Always include settled resting origin pose as baseline posture #0 (F_ext === 0 verified!)
-        sync_cpu_state(cpu_env, q_home, v_home, a_home)
-        q_rest_seq = [cpu_env.data.qpos.astype(np.float32).copy()]
-        pt_rest_seq = [cpu_env.data.geom_xpos[phys_gids[0]].astype(np.float32).copy()]
-        for _ in range(45):
-            cpu_env.step(a_home.astype(np.float64))
-            q_rest_seq.append(cpu_env.data.qpos.astype(np.float32).copy())
-            pt_rest_seq.append(cpu_env.data.geom_xpos[phys_gids[0]].astype(np.float32).copy())
-        b_elev0 = float(np.dot(np.mean(cpu_env.data.geom_xpos[phys_gids], axis=0) - ws_frame["origin"], ws_frame["n0"]))
-        p_elev0 = float(np.dot(cpu_env.data.geom_xpos[phys_gids[0]] - ws_frame["origin"], ws_frame["n0"]))
-        posture_bank.append({
-            "skill_type": "HANG_AND_STAND",
-            "g_local": 0,
-            "g_name": gnames[0],
-            "target_xyz": pt_rest_seq[-1].copy(),
-            "q": q_rest_seq[-10].copy(),
-            "v": np.zeros(cpu_env.model.nv, dtype=np.float32),
-            "a": a_home.copy(),
-            "q_seq": np.asarray(q_rest_seq, dtype=np.float32),
-            "pt_seq": np.asarray(pt_rest_seq, dtype=np.float32),
-            "body_elev_m": round(b_elev0, 4),
-            "part_elev_m": round(p_elev0, 4),
-            "hold_dur_s": round(45 * dt, 2),
-            "tail_err_cm": 0.0,
-            "score": round(b_elev0, 4),
-            "label": f"RestingOrigin[{gnames[0]}] bodyElev={b_elev0:.2f}m (F=0)",
-        })
+        log(f"[RESUME] Loaded {len(posture_bank)} verified zero-force postures ({total_probed} probed) from wave {start_wave - 1}")
 
     def save_wave_state(w_done: int) -> None:
-        dedup = deduplicate_postures(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L)
+        dedup = deduplicate_postures(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L, min_dist_L=0.06)
+        # Sort showcase by hung-part elevation descending so full height distribution is clear from top to bottom
+        dedup_sorted = sorted(dedup, key=lambda p: (-float(p.get("part_elev_m", 0.0)), -float(p.get("body_elev_m", 0.0))))
         atomic_torch_save({"robot": args.robot, "q_home": q_home, "v_home": v_home, "a_home": a_home, "L_span": L, "pos_tol": pos_tol}, latest_pt)
-        atomic_torch_save({"robot": args.robot, "round": w_done, "posture_bank": posture_bank, "dedup_count": len(dedup)}, resume_pt)
+        atomic_torch_save(
+            {"robot": args.robot, "round": w_done, "total_probed": total_probed, "posture_bank": posture_bank, "dedup_count": len(dedup_sorted)},
+            resume_pt,
+        )
+        if not dedup_sorted:
+            return
         entries = []
-        for idx, p in enumerate(dedup[:32]):
+        for idx, p in enumerate(dedup_sorted):
             qs = np.asarray(p["q_seq"], dtype=np.float32)
             pts = np.asarray(p["pt_seq"], dtype=np.float32)
             tgts = np.repeat(np.asarray(p["target_xyz"], dtype=np.float32)[None, :], len(qs), axis=0)
@@ -276,19 +306,22 @@ def main() -> None:
                 "pt": pts,
                 "tgt": tgts,
                 "category": f"hang_hold_{p['g_name']}",
-                "title": f"[{idx+1:02d}/{min(len(dedup),32):02d}] {p['label']}",
-                "subtitle": f"fp64 CPU verified xfrc_applied===0 | hold={p.get('hold_dur_s', 1.6):.2f}s | tailErr={p.get('tail_err_cm', 0.0):.2f}cm",
+                "title": f"[{idx+1:02d}/{len(dedup_sorted):02d}] {p['label']}",
+                "subtitle": f"Uniform ({args.cube_scale:.1f}L)^3 -> fp64 F_ext===0 | hold={p.get('hold_dur_s', 1.6):.2f}s | tailErr={p.get('tail_err_cm', 0.0):.2f}cm",
                 "steps": idx,
             })
         save_playable_bundle_atomic(hang_npz, args.robot, entries)
 
+        # Render 12 evenly-spaced quantiles across the entire discovered height range so top, mid, and low F=0 holds are all visible!
+        n_vis = min(12, len(dedup_sorted))
+        vis_idxs = np.linspace(0, len(dedup_sorted) - 1, n_vis).round().astype(int)
         rows = [
             render_scaled_filmstrip_row(
-                cpu_env.model, np.asarray(p["q_seq"], dtype=np.float32),
-                f"[#{idx+1:02d}] {p['label']} (err={p.get('tail_err_cm',0):.2f}cm)",
-                L_span=L, target_xyz=p.get("target_xyz"), active_mj_gid=phys_gids[int(p["g_local"])],
+                cpu_env.model, np.asarray(dedup_sorted[ii]["q_seq"], dtype=np.float32),
+                f"[#{ii+1:02d}/{len(dedup_sorted)}] {dedup_sorted[ii]['label']} (err={dedup_sorted[ii].get('tail_err_cm',0):.2f}cm)",
+                L_span=L, target_xyz=dedup_sorted[ii].get("target_xyz"), active_mj_gid=phys_gids[int(dedup_sorted[ii]["g_local"])],
             )
-            for idx, p in enumerate(dedup[:10])
+            for ii in vis_idxs
         ]
         if rows:
             sheet = Image.new("RGB", (rows[0].width, sum(r.height for r in rows)), (12, 15, 20))
@@ -301,59 +334,46 @@ def main() -> None:
     # Immediate Round 0 checkpoint (< 2 seconds!)
     if start_wave == 1:
         save_wave_state(0)
-        log(f"[ROUND 0 SAVED] {args.robot} | L={L:.3f}m pos_tol={pos_tol*100:.2f}cm G={G} | {hang_npz}")
+        log(f"[ROUND 0 SAVED] {args.robot} | Uniform ({args.cube_scale:.1f}L)^3 = ({ws_side:.2f}m)^3 | L={L:.3f}m pos_tol={pos_tol*100:.2f}cm G={G}")
 
     rng = np.random.default_rng(args.seed)
     end_wave = max(start_wave - 1, int(args.waves))
+    min_clear = max(0.010, 0.015 * L)
 
     for w in range(start_wave, end_wave + 1):
         t0 = time.perf_counter()
-        p_weights = compute_posture_diversity_weights(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L)
-        max_elev_so_far = max((float(p.get("body_elev_m", 0.0)) for p in posture_bank), default=0.2 * L)
-        elev_pool = [i for i, p in enumerate(posture_bank) if float(p.get("body_elev_m", 0.0)) >= 0.55 * max(max_elev_so_far, 0.22 * L)]
-
         jobs: list[dict[str, Any]] = []
-        for j_i in range(M):
-            gl = int((w * 5 + j_i * max(1, G // 8)) % G)
-            u1, u2 = rng.uniform(-0.38 * ws_side, 0.38 * ws_side, size=2)
-            # Sample across full nearby height range [0.08 L .. 0.96 L] so tall stands, crouches, AND inverted stands are probed!
-            if j_i % 3 == 0:
-                u3 = rng.uniform(0.52 * L, 0.96 * L)
-            elif j_i % 3 == 1:
-                u3 = rng.uniform(0.24 * L, 0.62 * L)
-            else:
-                u3 = rng.uniform(0.06 * L, 0.36 * L)
-            if not ws_has_surf:
-                u3 = rng.uniform(-0.45 * ws_side, 0.45 * ws_side)
-
-            pt = (ws_frame["origin"] + u1 * ws_frame["t1"] + u2 * ws_frame["t2"] + u3 * ws_frame["n0"]).astype(np.float32)
-            if not point_clear_of_world_geoms(cpu_env.model, pt, max(0.012, 0.025 * L)):
-                pt = (ws_frame["origin"] + 0.52 * L * ws_frame["n0"]).astype(np.float32)
-
-            # Mix world-aligned 6-face SO(3) seeds (face 0=upright, face 1=upside-down, 2..5=sides/tilts) + continuation seeds!
-            if w >= 3 and (j_i % 3 == 2) and len(posture_bank) > 2:
-                ti = int(rng.choice(elev_pool)) if (elev_pool and j_i % 2 == 0) else int(rng.choice(len(posture_bank), p=p_weights))
-                q_s = make_continuation_hang_seed(cpu_env, posture_bank[ti]["q"], phys_gids[gl], pt, rng)
-            elif w in (3, 6) and (j_i % 2 == 0):
-                # Dedicated upside-down / inverted orientation probes (face 1 = 180 deg flip + slight tilt variations)
-                q_s = make_world_aligned_face_seed(cpu_env, q_home, phys_gids[gl], pt, face_idx=1, rng=rng)
-            else:
-                face_i = (w + j_i) % 6
-                q_s = make_world_aligned_face_seed(cpu_env, q_home, phys_gids[gl], pt, face_idx=face_i, rng=rng)
-
+        for _ in range(M):
+            # 100% uniform across all G physical body parts and uniform 3D coordinates inside (cube_scale * L)^3!
+            gl = int(rng.integers(0, G))
+            for _try_pt in range(16):
+                u1 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
+                u2 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
+                if ws_has_surf:
+                    # Above ground plane: z uniformly in [min_clear, cube_scale * L] (half-space of (3L)^3 above floor!)
+                    u3 = float(rng.uniform(min_clear, ws_side))
+                else:
+                    u3 = float(rng.uniform(-0.5 * ws_side, 0.5 * ws_side))
+                pt = (ws_frame["origin"] + u1 * ws_frame["t1"] + u2 * ws_frame["t2"] + u3 * ws_frame["n0"]).astype(np.float32)
+                if point_clear_of_world_geoms(cpu_env.model, pt, min_clear):
+                    break
+            q_s = make_uniform_so3_hang_seed(cpu_env, q_home, phys_gids[gl], pt, rng)
             jobs.append({"g_local": gl, "g_name": gnames[gl], "target_xyz": pt, "q": q_s})
 
         new_holds = run_fast_hang_and_stand_wave(
             gpu_env, hanger, phys_gids, phys_bids, ws_frame, scale, jobs,
             S=S, anneal_ticks=64, zero_ticks=58, req_calm_ticks=42, seed=args.seed + w * 97,
         )
+        total_probed += M
         posture_bank.extend(new_holds)
         save_wave_state(w)
-        dedup_now = deduplicate_postures(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L)
-        top_elev = max((float(p.get("body_elev_m", 0.0)) for p in posture_bank), default=0.0)
+        dedup_now = deduplicate_postures(posture_bank, cpu_env.model, phys_gids, gpu_env._root_body_id, L, min_dist_L=0.06)
+        top_part = max((float(p.get("part_elev_m", 0.0)) for p in posture_bank), default=0.0)
+        top_body = max((float(p.get("body_elev_m", 0.0)) for p in posture_bank), default=0.0)
         log(
-            f"[WAVE {w}/{end_wave} | {time.perf_counter()-t0:.1f}s] +{len(new_holds)}/{M} strict F=0 holds "
-            f"(raw_bank={len(posture_bank)}, unique={len(dedup_now)}, maxBodyElev={top_elev:.3f}m = {top_elev/L:.2f}L)"
+            f"[WAVE {w:02d}/{end_wave:02d} | {time.perf_counter()-t0:.1f}s] +{len(new_holds):2d}/{M} strict F=0 holds "
+            f"(probed={total_probed}, verified_F0={len(posture_bank)}, unique={len(dedup_now)}, "
+            f"maxPartZ={top_part:.3f}m={top_part/L:.2f}L, maxBodyZ={top_body:.3f}m={top_body/L:.2f}L)"
         )
 
     # Free Step-1 GPU env before launching Step-2 8,192-world Intrinsic Empowerment analyzer
@@ -407,14 +427,8 @@ def main() -> None:
             "utility": round(_combined_util(idx_p), 4),
         }
 
-    # Determine canonical local "up" axis from the tallest verified F=0 equilibrium (100% body-blind)
-    tallest_idx = max(range(len(stat_p)), key=lambda i: float(stat_p[i].get("body_elev_m", 0.0)))
-    R_tall_w, _ = posture_bolted_up_vector(cpu_env.model, basis, stat_p[tallest_idx]["q"], ws_frame["n0"])
-    dots_n0 = R_tall_w.T @ ws_frame["n0"]
-    up_ax_idx = int(np.argmax(np.abs(dots_n0)))
-    up_ax_sgn = 1.0 if float(dots_n0[up_ax_idx]) >= 0.0 else -1.0
-    a_up_local = np.zeros(3, dtype=np.float32)
-    a_up_local[up_ax_idx] = up_ax_sgn
+    # Determine nominal local "up" axis `e_rest_up` from XML identity frame (fixes top-light/bottom-heavy bodies like MicroDuck!)
+    a_up_local, up_ax_idx, up_ax_sgn = derive_nominal_up_axis_local(cpu_env, basis, ws_frame["n0"])
 
     # Partition ALL verified F=0 postures in stat_p into Upright (`align > +0.42`) and Inverted (`align < -0.42`)
     upright_idxs: list[int] = []
@@ -442,10 +456,13 @@ def main() -> None:
         ready_minus_info, p_minus, inv_align = inv_candidates[0]
         inv_note = f"Verified F=0 Inverted Ready ({ready_minus_info['label']}, align={inv_align:+.2f}, util={ready_minus_info['utility']:+.3f})"
     else:
-        # Clean physical fallback per plan: 180-deg inverted pose settled near floor for upside-down dynamic tasks
+        # Fallback seed for Step 7 upside-down tasks ONLY when 0 static F=0 inverted equilibria exist
         rng_fb = np.random.default_rng(77)
         pt_fb = (ws_frame["origin"] + 0.45 * L * ws_frame["n0"]).astype(np.float32)
-        q_inv_fb = make_world_aligned_face_seed(cpu_env, p_plus["q"], phys_gids[0], pt_fb, face_idx=1, rng=rng_fb)
+        q_inv_fb = make_uniform_so3_hang_seed(cpu_env, p_plus["q"], phys_gids[0], pt_fb, rng_fb)
+        if cpu_env._root_freejoint_name:
+            qa_r = int(cpu_env.model.joint(cpu_env._root_freejoint_name).qposadr[0])
+            q_inv_fb[qa_r + 3 : qa_r + 7] = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
         R_fb, com_fb = posture_bolted_up_vector(cpu_env.model, basis, q_inv_fb, ws_frame["n0"])
         inv_align = float(np.dot(R_fb @ a_up_local, ws_frame["n0"]))
         p_minus = {
