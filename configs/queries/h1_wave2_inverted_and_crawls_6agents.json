@@ -1,0 +1,13 @@
+{
+  "name": "h1_wave2_inverted_and_crawls_6agents",
+  "description": "Unitree H1 Wave-2 trick discovery (2 independent agents x 3 modes = 6 parallel agents): upside-down low crawl, upside-down breakdance headspin, and prone headfirst army crawl.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_upside_down_front_low", "up": "-xml_up", "forward": "+xml_fwd", "spin": "none", "height": "low"},
+    {"name": "a1_upside_down_front_low", "up": "-xml_up", "forward": "+xml_fwd", "spin": "none", "height": "low"},
+    {"name": "a0_upside_down_headspin", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "height": "any"},
+    {"name": "a1_upside_down_headspin", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "height": "any"},
+    {"name": "a0_prone_headfirst_crawl", "up": "-xml_fwd", "forward": "+xml_up", "spin": "none", "height": "low"},
+    {"name": "a1_prone_headfirst_crawl", "up": "-xml_fwd", "forward": "+xml_up", "spin": "none", "height": "low"}
+  ]
+}

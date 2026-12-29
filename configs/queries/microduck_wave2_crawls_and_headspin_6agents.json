@@ -1,0 +1,13 @@
+{
+  "name": "microduck_wave2_crawls_and_headspin_6agents",
+  "description": "Pollen MicroDuck Wave-2 trick discovery (2 independent agents x 3 modes = 6 parallel agents): upside-down breakdance headspin on head shell, prone penguin belly crawl, and supine backstroke paddle.",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "a0_upside_down_headspin", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "height": "low"},
+    {"name": "a1_upside_down_headspin", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "height": "low"},
+    {"name": "a0_prone_belly_crawl", "up": "-xml_fwd", "forward": "+xml_up", "spin": "none", "height": "low"},
+    {"name": "a1_prone_belly_crawl", "up": "-xml_fwd", "forward": "+xml_up", "spin": "none", "height": "low"},
+    {"name": "a0_supine_back_paddle", "up": "+xml_fwd", "forward": "-xml_up", "spin": "none", "height": "low"},
+    {"name": "a1_supine_back_paddle", "up": "+xml_fwd", "forward": "-xml_up", "spin": "none", "height": "low"}
+  ]
+}
