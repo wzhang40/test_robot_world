@@ -80,7 +80,7 @@ class ModularActorCritic(nn.Module):
         self.obs_count.copy_(tot)
 
     def norm_obs(self, x_kmd: torch.Tensor) -> torch.Tensor:
-        return torch.clamp((x_kmd - self.obs_mean) / torch.sqrt(self.obs_var + 4e-3), -8.0, 8.0)
+        return torch.clamp((x_kmd - self.obs_mean) / torch.sqrt(self.obs_var + 1e-5), -8.0, 8.0)
 
     def actor_mean(self, obs_raw_kmd: torch.Tensor) -> torch.Tensor:
         xn = self.norm_obs(obs_raw_kmd)
@@ -124,7 +124,7 @@ class ModularActorCritic(nn.Module):
     def act_single_cpu(self, idx: int, obs_1d: torch.Tensor) -> torch.Tensor:
         """Deterministic `< 0.2 ms` CPU inference (`z_eff = 0, c_eff = 0` at test time -> hidden projections vanish!)."""
         xb = obs_1d.view(1, -1)
-        xn = torch.clamp((xb - self.obs_mean[idx]) / torch.sqrt(self.obs_var[idx] + 4e-3), -8.0, 8.0)
+        xn = torch.clamp((xb - self.obs_mean[idx]) / torch.sqrt(self.obs_var[idx] + 1e-5), -8.0, 8.0)
         h = F.silu(self.a_ln1.forward_one(idx, self.a_fc1.forward_one(idx, xn)))
         h = F.silu(self.a_ln2.forward_one(idx, self.a_fc2.forward_one(idx, h)))
         return torch.tanh(self.a_out.forward_one(idx, h))[0]
@@ -170,7 +170,6 @@ def run_modular_ppo(
     lr: float = 2.8e-4,
     eval_every: int = 50,
     resume: bool = False,
-    init_weights: str | None = None,
     stop_flag_fn: Any = None,
 ) -> dict[str, Any]:
     """Train any `TaskPlugin` x `ExplorationController` combination with atomic stop/resume & `60 FPS` outputs."""
@@ -194,14 +193,6 @@ def run_modular_ppo(
         hidden_code_dim=explorer.hidden_code_dim,
         has_craziness_channel=explorer.has_craziness_channel,
     ).to(device)
-    init_bias = getattr(task, "init_action_bias", None)
-    if init_bias is not None:
-        ac.a_out.weight.data.mul_(0.20)  # gain 0.01 around a_home so initial policy holds clean keyframe pose
-        b_t = torch.as_tensor(init_bias, dtype=torch.float32, device=device).view(1, 1, act_dim).expand(K, 1, act_dim)
-        ac.a_out.bias.data.copy_(b_t)
-    init_ls = getattr(task, "init_log_std", None)
-    if init_ls is not None:
-        ac.log_std.data.fill_(float(init_ls))
     opt = torch.optim.AdamW(ac.parameters(), lr=float(lr), eps=1e-5)
 
     start_upd = 1
@@ -215,21 +206,6 @@ def run_modular_ppo(
             explorer.load_state_dict(rck["explorer"])
         start_upd = int(rck.get("update", 0)) + 1
         log(f"[RESUME] Loaded {res_p} -> continuing from Update {start_upd}/{updates}")
-    elif init_weights is not None and Path(init_weights).is_file():
-        wck = torch.load(init_weights, map_location="cpu", weights_only=False)
-        wsd = wck["model"]
-        cur_sd = ac.state_dict()
-        for k_p, v_p in wsd.items():
-            if k_p.startswith("c_"):
-                continue  # Let critic warm up cleanly to new task reward during first 3 critic-only updates!
-            if k_p in cur_sd:
-                if v_p.shape == cur_sd[k_p].shape:
-                    cur_sd[k_p].copy_(v_p)
-                elif v_p.shape[0] == 1 and cur_sd[k_p].shape[0] == K and v_p.shape[1:] == cur_sd[k_p].shape[1:]:
-                    cur_sd[k_p].copy_(v_p.expand_as(cur_sd[k_p]))
-        ac.load_state_dict(cur_sd)
-        ac.log_std.data.clamp_(min=-1.75)
-        log(f"[WARM-START] Loaded actor + obs stats from {init_weights} (critic 3-upd warmup active)")
 
     def _assemble_obs(task_obs_nd: torch.Tensor, extra_ne: torch.Tensor | None) -> torch.Tensor:
         if extra_ne is None:

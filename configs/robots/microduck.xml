@@ -326,9 +326,4 @@
     <touch name="skin_touch_leg_2" site="skin_site_leg_2" />
     <touch name="skin_touch_ankle_right" site="skin_site_ankle_right" />
   </sensor>
-  <keyframe>
-    <key name="home"
-      qpos="0 0 0.11855 1 0 0 0 0 -0.08727 -0.38397 0 0.38397 0.34907 0.34907 0 0 0 0.08727 0.38397 0 -0.38397"
-      ctrl="0 -0.08727 -0.38397 0 0.38397 0.34907 0.34907 0 0 0 0.08727 0.38397 0 -0.38397" />
-  </keyframe>
 </mujoco>

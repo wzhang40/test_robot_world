@@ -247,6 +247,11 @@ def build_modes_from_xml_and_json(
     Rb_rest = basis.body_rot_world_cpu(d_tmp)
     v_up_b = Rb_rest.T @ n0_up
     v_fw_b = Rb_rest.T @ u_front
+    xml_up = v_up_b / max(float(np.linalg.norm(v_up_b)), 1e-9)
+    xml_fwd = v_fw_b - float(np.dot(v_fw_b, xml_up)) * xml_up
+    xml_fwd = xml_fwd / max(float(np.linalg.norm(xml_fwd)), 1e-9)
+    xml_side = np.cross(xml_up, xml_fwd)
+
     i_up = int(np.argmax(np.abs(v_up_b)))
     e_rest_up = np.zeros(3, dtype=np.float64)
     e_rest_up[i_up] = 1.0 if v_up_b[i_up] >= 0.0 else -1.0
@@ -257,10 +262,16 @@ def build_modes_from_xml_and_json(
     e_rest_side = np.cross(e_rest_up, e_rest_fwd)
 
     ax_map = {"e1": 0, "e2": 1, "e3": 2}
-    rest_alias = {"rest_up": e_rest_up, "rest_fwd": e_rest_fwd, "rest_side": e_rest_side, "rest_left": e_rest_side}
+    rest_alias = {
+        "rest_up": e_rest_up, "rest_fwd": e_rest_fwd, "rest_side": e_rest_side, "rest_left": e_rest_side,
+        "xml_up": xml_up, "xml_fwd": xml_fwd, "xml_side": xml_side, "xml_left": xml_side,
+    }
 
-    def _parse_ax(tok: str) -> np.ndarray:
-        t = tok.strip().lower()
+    def _parse_ax(tok: Any) -> np.ndarray:
+        if isinstance(tok, (list, tuple, np.ndarray)):
+            v = np.asarray(tok, dtype=np.float64)
+            return v / max(float(np.linalg.norm(v)), 1e-9)
+        t = str(tok).strip().lower()
         sgn = -1.0 if t.startswith("-") else 1.0
         key = t.lstrip("+-")
         if key in rest_alias:
@@ -269,24 +280,35 @@ def build_modes_from_xml_and_json(
         v[ax_map[key]] = sgn
         return v
 
-    def _vertical_extents(d_in: mujoco.MjData) -> np.ndarray:
-        exts = np.empty(len(phys_gids), dtype=np.float64)
+    mesh_verts: dict[int, np.ndarray] = {}
+    for gid in phys_gids:
+        if int(m.geom_type[gid]) == int(mujoco.mjtGeom.mjGEOM_MESH):
+            mid_id = int(m.geom_dataid[gid])
+            if mid_id >= 0:
+                va, vn = int(m.mesh_vertadr[mid_id]), int(m.mesh_vertnum[mid_id])
+                mesh_verts[gid] = m.mesh_vert[va : va + vn].astype(np.float64)
+
+    def _min_floor_height(d_in: mujoco.MjData) -> float:
+        lows = np.empty(len(phys_gids), dtype=np.float64)
         for idx_g, gid in enumerate(phys_gids):
             gt, sz, Rg = int(m.geom_type[gid]), m.geom_size[gid], d_in.geom_xmat[gid].reshape(3, 3)
+            gz = float(np.dot(d_in.geom_xpos[gid], n0_up))
             if gt == int(mujoco.mjtGeom.mjGEOM_SPHERE):
-                exts[idx_g] = float(sz[0])
+                lows[idx_g] = gz - float(sz[0])
             elif gt == int(mujoco.mjtGeom.mjGEOM_CAPSULE):
-                exts[idx_g] = float(sz[0]) + float(sz[1]) * abs(float(np.dot(Rg[:, 2], n0_up)))
+                lows[idx_g] = gz - (float(sz[0]) + float(sz[1]) * abs(float(np.dot(Rg[:, 2], n0_up))))
             elif gt == int(mujoco.mjtGeom.mjGEOM_BOX):
-                exts[idx_g] = float(np.sum(np.abs(Rg.T @ n0_up) * sz[:3]))
+                lows[idx_g] = gz - float(np.sum(np.abs(Rg.T @ n0_up) * sz[:3]))
             elif gt == int(mujoco.mjtGeom.mjGEOM_CYLINDER):
                 c = abs(float(np.dot(Rg[:, 2], n0_up)))
-                exts[idx_g] = float(sz[0]) * math.sqrt(max(0.0, 1.0 - c * c)) + float(sz[1]) * c
+                lows[idx_g] = gz - (float(sz[0]) * math.sqrt(max(0.0, 1.0 - c * c)) + float(sz[1]) * c)
             elif gt == int(mujoco.mjtGeom.mjGEOM_ELLIPSOID):
-                exts[idx_g] = float(np.linalg.norm((Rg.T @ n0_up) * sz[:3]))
+                lows[idx_g] = gz - float(np.linalg.norm((Rg.T @ n0_up) * sz[:3]))
+            elif gid in mesh_verts:
+                lows[idx_g] = gz + float(np.min(mesh_verts[gid] @ (Rg.T @ n0_up)))
             else:
-                exts[idx_g] = float(m.geom_rbound[gid])
-        return exts
+                lows[idx_g] = gz - float(m.geom_rbound[gid])
+        return float(np.min(lows))
 
     def _place_q(q_in: np.ndarray, a_up: np.ndarray, a_fwd: np.ndarray, rot_world_ax: np.ndarray | None = None, rot_ang: float = 0.0) -> tuple[np.ndarray, bool, float]:
         qc = q_in.copy()
@@ -313,7 +335,7 @@ def build_modes_from_xml_and_json(
             (d_tmp.contact[i].geom1 in robot_gid_set) and (d_tmp.contact[i].geom2 in robot_gid_set) and d_tmp.contact[i].dist < self_pen_thresh
             for i in range(d_tmp.ncon)
         )
-        min_h = float(np.min((d_tmp.geom_xpos[phys_gids] @ n0_up) - _vertical_extents(d_tmp)))
+        min_h = _min_floor_height(d_tmp)
         if cpu_env._root_freejoint_name:
             qc[qa_root : qa_root + 3] += (0.002 * L - min_h) * n0_up
         d_tmp.qpos[:] = qc
@@ -347,8 +369,8 @@ def build_modes_from_xml_and_json(
             a_fwd = np.cross(a_left, a_up)
             is_spin, b_lock, w_lock, spin_sgn, sweep_360 = True, a_left, l_left, 1.0, True
         else:
-            a_up = _parse_ax(str(ms.get("up", "+e3")))
-            a_fwd = _parse_ax(str(ms.get("forward", "+e1")))
+            a_up = _parse_ax(ms.get("up", "+e3"))
+            a_fwd = _parse_ax(ms.get("forward", "+e1"))
             if abs(float(np.dot(a_up, a_fwd))) > 0.1:
                 raise ValueError(f"Mode '{ms['name']}': 'up' and 'forward' must be orthogonal principal axes.")
             a_left = np.cross(a_up, a_fwd)
@@ -398,6 +420,10 @@ def build_modes_from_xml_and_json(
             h_min_m, h_max_m = 0.0, h_lo + (0.44 if sweep_360 else 0.42) * dh
         else:
             raise ValueError(f"Unknown height='{h_band}' in mode '{ms['name']}'")
+        if "h_min_m" in ms:
+            h_min_m = float(ms["h_min_m"])
+        if "h_max_m" in ms:
+            h_max_m = float(ms["h_max_m"])
 
         q_seed, ok0, h_seed_m = _place_q(q_rel, a_up, a_fwd)
         if (not ok0) or not (h_min_m <= h_seed_m <= h_max_m):
@@ -1198,7 +1224,7 @@ def main() -> None:
 
     probe_gpu = UniversalMjWarpEnv(robot=args.robot, num_envs=64, frame_skip=10, action_smoothing=0.55, device=str(device))
     morph = introspect_morphology(probe_gpu)
-    L = float(morph["L_span"])
+    L = float(q_cfg["L_m"]) if "L_m" in q_cfg else float(morph["L_span"])
     obs_dim = int(probe_gpu.obs_dim + 13)
     act_dim = int(probe_gpu.act_dim)
     del probe_gpu

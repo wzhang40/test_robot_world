@@ -1,0 +1,15 @@
+{
+  "name": "microduck_upright_front_high",
+  "description": "Pollen MicroDuck common-sense upright forward locomotion (L_m = 0.264 m full standing height; xml_up/xml_fwd upright duck frame without 20.8 deg inertia tilt; h_min_m = 0.108 m above sitting/chin-sledding).",
+  "L_m": 0.264,
+  "modes": [
+    {
+      "name": "00_upright_front_high",
+      "up": "+xml_up",
+      "forward": "+xml_fwd",
+      "spin": "none",
+      "height": "high",
+      "h_min_m": 0.108
+    }
+  ]
+}

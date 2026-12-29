@@ -1,0 +1,15 @@
+{
+  "name": "h1_upright_front_high",
+  "description": "Unitree H1 common-sense upright forward locomotion (L_m = 1.80 m full standing height; xml_up/xml_fwd upright standing frame; h_min_m = 0.84 m above 0.61 m kneeling).",
+  "L_m": 1.80,
+  "modes": [
+    {
+      "name": "00_upright_front_high",
+      "up": "+xml_up",
+      "forward": "+xml_fwd",
+      "spin": "none",
+      "height": "high",
+      "h_min_m": 0.84
+    }
+  ]
+}

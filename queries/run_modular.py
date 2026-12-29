@@ -26,7 +26,6 @@ import torch
 
 from queries.exploration_strategies import EXPLORER_CHOICES, ExplorationController
 from queries.ppo_solver import run_modular_ppo
-from queries.task_biped_clean import CleanBipedTask
 from queries.task_locomotion import LocomotionTask
 from queries.task_physics_jumps import PhysicsJumpsTask
 from queries.task_recovery import RecoveryTask
@@ -62,11 +61,9 @@ def main() -> None:
 
     ap = argparse.ArgumentParser(description="Modular Robot Capability Solver (Task x Exploration x Body)")
     ap.add_argument("--robot", type=str, default="humanoid_neck", help="Built-in robot name or path to any MuJoCo .xml")
-    ap.add_argument("--task", choices=["stand", "walk", "jumps", "locomotion", "recovery"], required=True)
+    ap.add_argument("--task", choices=["jumps", "locomotion", "recovery"], required=True)
     ap.add_argument("--explorer", choices=list(EXPLORER_CHOICES), default="pink_adaptive")
     ap.add_argument("--save-dir", type=str, default=None)
-    ap.add_argument("--init-weights", type=str, default=None, help="Warm-start actor weights from solved prerequisite task")
-    ap.add_argument("--max-temp", type=float, default=None, help="Optional upper bound on adaptive exploration temperature")
 
     # Ready initialization & hardware noise/limit options
     ap.add_argument("--init-posture", type=str, default=None, help="Path to ready_poses.pt from Step 2")
@@ -104,24 +101,10 @@ def main() -> None:
 
     mn, sn, pw = _resolve_hardware_specs(args.robot, bool(args.respect_hardware), args.motor_noise, args.sensor_noise, args.pain_weight)
 
-    if args.task in ("stand", "walk"):
-        ep_s = int(args.episode_steps) if args.episode_steps is not None else 500
-        task: Any = CleanBipedTask(
-            robot=args.robot,
-            mode=args.task,
-            envs_per_mode=args.envs_per_mode,
-            episode_steps=ep_s,
-            verify_ticks=args.verify_ticks,
-            motor_noise=mn,
-            sensor_noise=sn,
-            pain_weight=pw,
-            device=device,
-        )
-        tag = f"clean_{args.task}"
-    elif args.task == "recovery":
+    if args.task == "recovery":
         assert args.init_posture is not None, "--task recovery requires --init-posture <ready_poses.pt>"
         ep_s = int(args.episode_steps) if args.episode_steps is not None else 225
-        task = RecoveryTask(
+        task: Any = RecoveryTask(
             robot=args.robot,
             init_posture_path=args.init_posture,
             ready_key=args.ready_key,
@@ -172,9 +155,6 @@ def main() -> None:
         tag = f"loco_unconstrained_k{args.num_branches}" if args.unconstrained else f"loco_{Path(args.queries).stem}"
 
     save_dir = Path(args.save_dir) if args.save_dir else Path(f"runs/{Path(args.robot).stem}/mod_{tag}_{args.explorer}")
-    default_max_t = 0.35 if args.task in ("stand", "walk") else 1.65
-    max_t = float(args.max_temp) if args.max_temp is not None else default_max_t
-    init_t = 0.16 if args.task in ("stand", "walk") else 0.45
     explorer = ExplorationController(
         kind=args.explorer,
         num_modes=task.num_modes,
@@ -186,8 +166,6 @@ def main() -> None:
         device=device,
         gamma=task.gamma,
         task_obs_dim=task.base_task_obs_dim,
-        max_temp=max_t,
-        init_temp=init_t,
     )
 
     try:
@@ -201,7 +179,6 @@ def main() -> None:
             lr=args.lr,
             eval_every=args.eval_every,
             resume=args.resume,
-            init_weights=args.init_weights,
             stop_flag_fn=lambda: _STOP,
         )
     finally:

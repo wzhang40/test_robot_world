@@ -229,8 +229,6 @@ class ExplorationController:
         gamma: float = 0.999,
         task_obs_dim: int = 0,
         latent_dim: int = 4,
-        max_temp: float = 1.65,
-        init_temp: float = 0.45,
     ) -> None:
         if kind not in EXPLORER_CHOICES:
             raise ValueError(f"Unknown explorer '{kind}' (valid: {EXPLORER_CHOICES})")
@@ -263,7 +261,7 @@ class ExplorationController:
             self.extra_obs_dim = self.Z + 3  # [z_eff (Z), c1 (1), c2 (1), c_eff (1)]
             self.hidden_code_dim = self.Z
 
-        self.thermostat = StagnationThermostat(self.K, device, t_init=min(float(init_temp), float(max_temp)), t_max=float(max_temp))
+        self.thermostat = StagnationThermostat(self.K, device)
         # Coldest `25%` of worlds (`m < M_cold`) have `rank == 0.0` (`c_eff == 0.0` exact test-time exploitation!);
         # remaining `75%` form a smooth power-law craziness spectrum `(0 -> 1]`.
         self.M_cold = max(1, self.M // 4) if self.M >= 4 else 1

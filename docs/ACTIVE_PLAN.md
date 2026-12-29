@@ -1,47 +1,41 @@
 # Active Execution Plan (`docs/ACTIVE_PLAN.md`)
 
-> **Status:** `EXECUTING — Strict Sequential Mastery (Complete & Visually Verify Each Task Before Moving On)`
+> **Status:** `EXECUTING — Proven Minimal SE(3) Solver + Common-Sense Geometry on Raw Imported Models`
 > **Core Directive:**
-> 1. **Forget Hang-and-Hold, Recovery-From-Pretzels, and Moment-of-Inertia Axes:** Define local directions (`up`, `forward`, `right`), standing postures (`home` keyframe with feet barely kissing `z = 0` and CoM centered over the soles), and foot support links (`foot_bodies`) using **common sense** from each robot's real geometry (`Unitree H1` = humanoid; `Pollen MicroDuck` = duck), stored cleanly in `configs/robots/` and `configs/biology/` (`0` edits to `core/`).
-> 2. **Strict Sequential Execution — Zero Skipping:** Completely solve and **visually verify** (natural, non-loophole, real-hardware-sensible motion in 3D filmstrips + end-to-end tested `watch.py` playable `.npz`) **one task on both H1 and MicroDuck before moving to the next**.
+> 1. **Use What Already Proved to Work First (`queries/minimal_se3_modes.py`):** Revert custom per-robot task wrappers (`queries/task_biped_clean.py`), custom `foot_bodies`/`reference_bodies` biology hacks, and actuator edits so `configs/robots/unitree_h1.xml` and `configs/robots/microduck.xml` are the exact unmodified raw models from onboarding (`commit a559a25`). Run the proven self-contained general solver (`queries/minimal_se3_modes.py`: pure `r = (max(0, v_par) / v0) * niche_gate`, `r_fall = 0`, plain Gaussian `white` PPO, `M_ALGO = 1344`, `MBS = 1024`).
+> 2. **Use Common Sense for `L`, `up`, `forward`, and `high` (Zero Blind Heuristic Traps):** Audit and verify `t = 0` standing pose, expanded body span `L`, local `up`/`forward` directions, and `h_min_m` visually before training so neither robot is spawned floating, tilted backward by asymmetric inertia axes, flipped upside-down, or allowed to knee-walk.
 
 ---
 
-## 1. Why the Previous Runs Produced Nonsensical Loopholes (And How Each Fix Solves It)
+## 1. Common-Sense Geometry Audit & Exact Fixes (Why Each Exists)
 
-1. **Raw `25 Hz` Open-Loop `<motor>` Torque on H1 vs Real Hardware Motor-Driver PD Impedance:**
-   - **Why:** Real Unitree H1 motors (and `unitree_rl_gym` / MuJoCo Playground) run a high-rate inner PD impedance loop $\tau = \text{clip}(K_p(q_{\text{des}} - q) - K_d \dot{q}, -\tau_{\max}, +\tau_{\max})$. Raw `25 Hz` open-loop torques (`kp = 0`) collapsed under gravity or slammed `13/19` joints into mechanical hard stops.
-   - **What:** Configure `configs/robots/unitree_h1.xml` with `<position>` impedance actuators (`hips/torso kp=150, kd=3.5`; `knees kp=200, kd=4.5`; `ankles kp=50, kd=2.5`; `shoulders kp=40, kd=1.5`; `shoulder_yaw/elbows kp=20, kd=1.0`) **strictly clamped via `forcerange` to H1's exact physical torque limits (`±200, ±300, ±40, ±18 N·m`)**. Keep MicroDuck's exact XL330 `<position kp="0.55" forcerange="-0.96 0.96"/>`.
-2. **Centered Common-Sense Upright Standing Keyframe (`<keyframe name="home">`):**
-   - **Why:** Dropping `qpos0` straight-legged with zero control knocked both robots off balance at `t = 0`.
-   - **What:** Set `<key name="home">` with flat soles kissing `z = 0.0002 m` and CoM centered directly over the foot soles (`H1`: `hip_pitch=-0.25, knee=+0.70, ankle=-0.45`, arms relaxed at sides `shoulder_pitch=+0.20, elbow=+1.20`, `z=0.9921 m`; `MicroDuck`: Pollen `HOME` stance `hip_roll=∓5°, hip_pitch=∓22°, knee=0°, ankle=±22°, neck_pitch=+20°, head_pitch=+20°`, `z=0.1186 m`).
-3. **Multi-Link Common-Sense Orientation & Strict Feet-Only Floor Contact (Closing All Posture Loopholes):**
-   - **Why:** Single-link `torso_link` inertia axes + `height: any` allowed H1 to knee-walk or fold its torso upside-down between right-side-up knees, and allowed MicroDuck to toboggan-slide on its yellow head.
-   - **What:** Store `reference_bodies` (`["pelvis", "torso_link"]` on H1; `["trunk_base", "jaw_soft"]` on MicroDuck) and `foot_bodies` (`["left_ankle_link", "right_ankle_link"]` on H1; `["ankle_left", "ankle_right"]` on MicroDuck) in `configs/biology/<robot>_biology.json`. Require **all** `reference_bodies` to maintain `up` and `forward` alignment, and **immediately terminate (`failed = True`) if any non-foot collision geom touches the floor** during upright tasks.
-4. **First-Principles Anti-Dive Baseline, Smoothness, Hardware Pain Ceiling & Gentle Exploration (`t_max <= 0.40`):**
-   - **Why:** With $\gamma = 0.992$ ($1/(1-\gamma) = 125$ steps), a `1 s` (`25`-step) free-fall forward dive at $0.45\,v_0$ earned return $\approx 10.3$, beating a careful balanced walk at $0.06\,v_0$ ($125 \times 0.06 = 7.5$). Meanwhile `pink_adaptive` heating to `T = 1.65` applied `±90°` random servo kicks that knocked 2-foot walkers over.
-   - **What:**
-     - Analytical upright-standing baseline $b_0 = 0.20 > \frac{T_{\text{dive}}}{1/(1-\gamma)}\frac{v_{\text{dive}}}{v_0} \approx 0.10$ inside the multiplicative posture gate so staying upright on two feet **always** strictly beats diving/falling, while forward speed $v_{\text{fwd}}/v_0$ strictly beats standing still.
-     - Action-rate smoothness penalty (`||a_t - a_{t-1}||^2 / A`), mild `q_home` upper-body posture anchor (`0.08`), strict hardware pain gate `exp(-1.0 * pain)` + termination on `pain > 4.0`, and bounded exploration temperature (`t_max = 0.40`) so explorers probe footsteps without ragdoll thrashing.
+Auditing raw `unitree_h1.xml` and `microduck.xml` (`commit a559a25`) inside `queries/minimal_se3_modes.py` caught three concrete geometry mismatches before running:
+
+1. **Expanded Standing Size `L` vs Collapsed Zero-Control Crouch Size:**
+   - **What happened:** Without a `<keyframe>`, `BlindRobotEnv` settled `unitree_h1.xml` under `ctrl = 0` into a folded crouch (`1.44 m` instead of its `1.80 m` standing height), while `microduck.xml`'s STL bounding-sphere `geom_rbound` inflated `L_span` to `0.310 m` instead of its `0.264 m` standing height.
+   - **Common-sense fix:** Allow optional `"L_m"` in the query JSON (or true `m.qpos0` expanded mesh-vertex span): `L_m = 1.80` m for Unitree H1 (`v0 = 4.20 m/s`, `tau0 = 0.428 s`) and `L_m = 0.264` m for MicroDuck (`v0 = 1.61 m/s`, `tau0 = 0.164 s`).
+2. **Exact STL Mesh Vertex Floor Contact (`mjGEOM_MESH`) in `_vertical_extents`:**
+   - **What happened:** `_vertical_extents` fell back to `m.geom_rbound[gid]` on `mjGEOM_MESH` geoms, spawning MicroDuck hovering `3.2 cm` in mid-air (`seed_com_z = 0.163 m` vs true floor-standing `0.133 m`) and shifting automatic `h_min_m` above true standing height.
+   - **Common-sense fix:** Compute exact mesh vertex projection along `n0_up` for `mjGEOM_MESH` geoms so both primitive and STL-mesh robots start with their soles kissing `z = 0`.
+3. **Common-Sense `up`, `forward`, and `high` (`h_min_m`) in Query JSON:**
+   - **What happened:**
+     - On `microduck.xml`, principal inertia axis `+e3` points down (`-Z`, flipping the duck upside-down on its head), and `-e3` (`+rest_up`) is tilted `20.8°` from vertical due to asymmetric battery/neck mass (pitching the standing duck `20.8°` backward onto its heels). Meanwhile, `m.qpos0` in both XMLs is already standing straight upright on two feet facing `+X`.
+     - On `unitree_h1.xml`, automatic `h_min_m = 0.694 m` (`collapse < 0.576 m`) left upright-torso kneeling (`CoM z = 0.607 m`) inside the allowed band.
+   - **Common-sense fix:** Support `"xml_up"` / `"xml_fwd"` / `"xml_left"` (= exact `Rb(qpos0)^T @ world_axis`, `0.0°` inertia-tilt error) and optional explicit `"h_min_m"` in the query JSON:
+     - **Unitree H1 (`configs/queries/h1_upright_front_high.json`):** `"L_m": 1.80`, `"up": "+xml_up"`, `"forward": "+xml_fwd"`, `"spin": "none"`, `"height": "high"`, `"h_min_m": 0.84` (standing CoM = `1.011 m`, deep 2-foot squat = `0.788 m`, kneeling = `0.607 m` < collapse `0.722 m`).
+     - **Pollen MicroDuck (`configs/queries/microduck_upright_front_high.json`):** `"L_m": 0.264`, `"up": "+xml_up"`, `"forward": "+xml_fwd"`, `"spin": "none"`, `"height": "high"`, `"h_min_m": 0.108` (standing CoM = `0.133 m`, sitting/chin-on-floor = `0.045–0.075 m` < collapse `0.092 m`).
 
 ---
 
-## 2. Strict Un-Skipped Task Sequence (Both Unitree H1 & MicroDuck at Each Stage)
+## 2. Execution Sequence (Strict Visual & Regression Checks First)
 
-### Task 1 — True Upright 2-Foot Quiet Standing (`30 s` Under Hardware Noise & External Pushes)
-- Train closed-loop blind upright balance from `home` keyframe under datasheet `motor_noise`, `sensor_noise`, initial pose jitter, and random horizontal 3D push impulses during training.
-- **Completion Gate (Must Pass Visually on Both H1 & MicroDuck Before Task 2):** `30.0 s` continuous 2-foot stand in `fp64` CPU (`xfrc_applied === 0`, hardware noise on), `0` non-foot floor contacts, calm natural human/duck posture (`min_up_cos >= 0.93`, low pain, zero chatter), `watch.py` verified.
-
-### Task 2 — True Upright Bipedal Forward Walking / Fast Walking Facing Front (Feet-Only)
-- Warm-start directly from Task 1's verified standing policy weights so the agent begins already balanced on two feet.
-- Optimize forward speed facing `+X` with strict feet-only floor contact, both `pelvis`+`torso` (H1) and `trunk`+`head` (MicroDuck) upright & facing front, natural arm/neck calm, and full hardware torque/noise/pain limits.
-- **Completion Gate (Must Pass Visually on Both H1 & MicroDuck Before Task 3):** Clean, natural alternating 2-foot bipedal walking/running sustained for a full `30.0 s` in `fp64` CPU (`0` knee-walking, `0` face-sledding, `0` falls), visually inspected in multi-frame filmstrips and `watch.py` verified.
-
-### Task 3 — Controlled Upright Jump From Standing (Highest Lowest-Point Clearance + 2-Foot Upright Landing)
-- Only start after Task 2 passes. Start from upright 2-foot standing, maximize whole-body floor clearance (`lowest point`) **gated on landing back upright onto two feet and holding standing balance** (zero kamikaze flips or head crashes, `pain <= 4.0`).
-
-### Task 4 — Upright Spins (Up-Axis Yaw Turn-in-Place on Two Feet First; H1 First, Then MicroDuck)
-- Only start after Task 3 passes. Train controlled upright 2-foot yaw spinning around `+Z` (`up` axis) on H1 first, then MicroDuck, followed by hardware-safe right-axis spin assessment.
-
-### Task 5 — Remaining Linear Directions & Physical Feasibility Modes
-- Only start after Task 4 passes. Train clean 2-foot backward walking and lateral sidestepping (`left`/`right`) on both robots, plus non-loophole upside-down evaluation where physically torque-feasible.
+1. **Step 1 — Revert Custom Hacks & Commit Clean State:**
+   - Restore `configs/robots/unitree_h1.xml`, `configs/robots/microduck.xml`, and `configs/biology/{unitree_h1,microduck}_biology.json` to raw `commit a559a25`; remove `queries/task_biped_clean.py` and revert its hooks in `queries/{run_modular,ppo_solver,exploration_strategies}.py`.
+   - Apply the ~25-line general `mjGEOM_MESH` vertex floor-extent + `"xml_up"`/`"xml_fwd"`/`"h_min_m"`/`"L_m"` JSON support to `queries/minimal_se3_modes.py` (`0` changes to `core/`, `100%` identical behavior on existing `humanoid_neck` queries).
+   - Commit to local `git` before running compute.
+2. **Step 2 — Smoke Test, GPU/CPU Parity & Visual `t = 0` Verification:**
+   - Confirm bit-for-bit unchanged mode geometry on `humanoid_neck` + `< 1e-4` GPU/CPU parity on raw `unitree_h1.xml` and `microduck.xml`.
+   - Render and inspect `Round 0` filmstrips on both robots to confirm upright 2-foot floor contact facing `+X` before scaling updates.
+3. **Step 3 — Dedicated Single-Mode Training (`minimal_se3_modes.py`) on Unitree H1 & MicroDuck:**
+   - Run `queries/minimal_se3_modes.py` on `unitree_h1.xml` and `microduck.xml` (`1` mode = `100%` of `1,344` envs, `MBS = 1024`, atomic `latest.pt` + `checkpoint_resume.pt` + `free_floor_showcase.npz` every eval).
+   - Visually inspect multi-frame filmstrips at intermediate checkpoints (`Upd 60, 180, ...`) — verify real 2-foot bipedal motion (`0` knee-walking, `0` face-sledding, `0` loopholes) and test `watch.py` end-to-end before sharing commands.
