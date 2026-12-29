@@ -1,10 +1,8 @@
 """Render `720p` `50 FPS` H.264 `.mp4` Showcase Videos from Curated Per-Body `.npz` Highlight Bundles.
 
-Timing rule (`--clip-seconds 10.0` default):
+Timing rule (`--max-clip-seconds 10.0` default):
   - Multi-skill continuous collections (`category == "immortal_continuous_show"`): rendered in full (`20.8s` / `25.6s`).
-  - Long clips (`>= 10.0s`, e.g. `24s–44s` steady locomotion): trimmed cleanly to the first `10.0s` (`1.0x` real-time).
-  - Short one-shot skills (`< 10.0s`, e.g. `1.6s–4.3s` strikes, catches, rises, holds): played at `1.0x` real-time
-    with a `0.40s` end-pose hold and clean replay loop to fill `10.0s` (tagged `[REPLAY]` on repeat passes).
+  - All other clips: played ONCE for at most `10.0s` (`min(raw_dur_s, 10.0s)` at `1.0x` real-time).
 
 Usage:
   MUJOCO_GL=egl .venv/bin/python play/render_highlights_video.py \
@@ -37,7 +35,7 @@ from core.blind_env import BlindRobotEnv
 from play.watch import _load_playable_bundle
 
 
-def _load_fonts() -> tuple[Any, Any, Any]:
+def _load_fonts(scale: float = 1.0) -> tuple[Any, Any, Any]:
     bold_candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
@@ -46,15 +44,18 @@ def _load_fonts() -> tuple[Any, Any, Any]:
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ]
+    sz_t = max(10, int(round(20 * scale)))
+    sz_s = max(9, int(round(15 * scale)))
+    sz_b = max(9, int(round(15 * scale)))
     f_title = f_sub = f_badge = ImageFont.load_default()
     for p in bold_candidates:
         if Path(p).exists():
-            f_title = ImageFont.truetype(p, 20)
-            f_badge = ImageFont.truetype(p, 16)
+            f_title = ImageFont.truetype(p, sz_t)
+            f_badge = ImageFont.truetype(p, sz_b)
             break
     for p in reg_candidates:
         if Path(p).exists():
-            f_sub = ImageFont.truetype(p, 16)
+            f_sub = ImageFont.truetype(p, sz_s)
             break
     return f_title, f_sub, f_badge
 
@@ -114,9 +115,10 @@ def render_bundle_to_mp4(
     npz_path: Path,
     out_mp4: Path,
     clip_seconds: float = 10.0,
-    width: int = 1280,
-    height: int = 720,
-    fps: int = 50,
+    width: int = 512,
+    height: int = 288,
+    fps: int = 25,
+    crf: int = 30,
 ) -> dict[str, Any]:
     t_wall0 = time.perf_counter()
     bundle, meta_all, robot = _load_playable_bundle(npz_path)
@@ -148,7 +150,10 @@ def render_bundle_to_mp4(
     cam.distance = 2.05 if robot == "snake" else max(0.70, 2.25 * L_cam)
     cam.elevation = -20.0
 
-    f_title, f_sub, f_badge = _load_fonts()
+    ui_scale = max(0.45, float(width) / 1280.0)
+    bar_h = max(32, int(round(68 * ui_scale)))
+    pad_x = max(8, int(round(16 * ui_scale)))
+    f_title, f_sub, f_badge = _load_fonts(ui_scale)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
     tmp_mp4 = out_mp4.with_suffix(".tmp.mp4")
 
@@ -162,8 +167,8 @@ def render_bundle_to_mp4(
         "-i", "-",
         "-an",
         "-vcodec", "libx264",
-        "-preset", "fast",
-        "-crf", "20",
+        "-preset", "slow",
+        "-crf", str(int(crf)),
         "-pix_fmt", "yuv420p",
         "-movflags", "+faststart",
         str(tmp_mp4),
@@ -191,11 +196,17 @@ def render_bundle_to_mp4(
         is_collection = cat == "immortal_continuous_show"
 
         raw_dur_s = len(q_seq) * dt_rec
-        target_dur_s = raw_dur_s if is_collection else float(clip_seconds)
+        if is_collection:
+            target_dur_s = raw_dur_s
+        elif raw_dur_s >= float(clip_seconds):
+            target_dur_s = float(clip_seconds)
+        else:
+            # Play once at 1.0x real-time + brief 0.25s end-frame settle, strictly <= clip_seconds
+            target_dur_s = min(float(clip_seconds), raw_dur_s + 0.25)
         clip_out_frames = max(1, int(round(target_dur_s * eff_fps)))
 
-        # Compute clean 3/4 profile camera azimuth from net horizontal CoM travel over first 10s
-        n_probe = min(len(q_seq) - 1, max(1, int(round(min(raw_dur_s, 10.0) / dt_rec))))
+        # Compute clean 3/4 profile camera azimuth from net horizontal CoM travel over shown window
+        n_probe = min(len(q_seq) - 1, max(1, int(round(min(raw_dur_s, target_dur_s) / dt_rec))))
         env.data.qpos[:] = q_seq[0]
         mujoco.mj_forward(env.model, env.data)
         c0 = np.sum(env.data.xipos[robot_bids] * b_mass_norm[:, None], axis=0).copy()
@@ -209,23 +220,11 @@ def render_bundle_to_mp4(
         else:
             cam.azimuth = 128.0
 
-        # Build frame schedule `(tick_i, tick_j, alpha, pass_num, t_in_pass_s)`
         n_raw_sub = max(1, (len(q_seq) - 1) * sub_per_tick + 1)
-        hold_sub = int(round(0.40 * eff_fps)) if (not is_collection and raw_dur_s < target_dur_s - 0.15) else 0
-        cycle_len = n_raw_sub + hold_sub
-
         lookat_ema = c0.copy()
-        prev_pass = -1
 
         for ofi in range(clip_out_frames):
-            if is_collection or n_raw_sub >= clip_out_frames:
-                pass_num = 1
-                sub_pos = min(ofi, n_raw_sub - 1)
-            else:
-                pass_num = (ofi // cycle_len) + 1
-                in_cyc = ofi % cycle_len
-                sub_pos = min(in_cyc, n_raw_sub - 1)
-
+            sub_pos = min(ofi, n_raw_sub - 1)
             ti = min(sub_pos // sub_per_tick, len(q_seq) - 1)
             tj = min(ti + 1, len(q_seq) - 1)
             alpha = float(sub_pos - ti * sub_per_tick) / float(sub_per_tick) if tj > ti else 0.0
@@ -237,9 +236,8 @@ def render_bundle_to_mp4(
 
             com = np.sum(env.data.xipos[robot_bids] * b_mass_norm[:, None], axis=0)
             target_look = np.array([float(com[0]), float(com[1]), max(0.20 * L_cam, float(com[2]))], dtype=np.float64)
-            if pass_num != prev_pass:
+            if ofi == 0:
                 lookat_ema = target_look.copy()
-                prev_pass = pass_num
             else:
                 lookat_ema = 0.84 * lookat_ema + 0.16 * target_look
             cam.lookat[:] = lookat_ema
@@ -254,42 +252,44 @@ def render_bundle_to_mp4(
             img = Image.fromarray(rgb)
             draw = ImageDraw.Draw(img, "RGBA")
 
-            # Semi-transparent top HUD bar + progress line
-            draw.rectangle([(0, 0), (width, 68)], fill=(11, 17, 32, 212))
+            # Semi-transparent top HUD bar + progress line (scaled proportionally to resolution)
+            draw.rectangle([(0, 0), (width, bar_h)], fill=(11, 17, 32, 212))
             prog = float(ofi + 1) / float(clip_out_frames)
-            draw.rectangle([(0, 65), (int(width * prog), 68)], fill=(56, 189, 248, 255))
+            p_thick = max(2, int(round(3 * ui_scale)))
+            draw.rectangle([(0, bar_h - p_thick), (int(width * prog), bar_h)], fill=(56, 189, 248, 255))
 
-            t_pass_s = min(raw_dur_s, (sub_pos / float(eff_fps)))
-            t_clip_s = (ofi + 1) / float(eff_fps)
+            t_shown_s = min(raw_dur_s, sub_pos / float(eff_fps))
+            shown_cap_s = min(raw_dur_s, target_dur_s)
 
             if is_collection:
                 badge_txt = f"COLLECTION ({raw_dur_s:.1f}s)"
                 badge_bg = (16, 185, 129, 225)
-            elif pass_num > 1:
-                badge_txt = f"REPLAY #{pass_num}"
-                badge_bg = (245, 158, 11, 225)
             else:
-                badge_txt = f"CLIP {ci+1:02d}/{len(meta_all):02d}"
+                badge_txt = f"{ci+1:02d}/{len(meta_all):02d}"
                 badge_bg = (37, 99, 235, 225)
 
             txt_w = int(math.ceil(draw.textlength(badge_txt, font=f_badge)))
-            bw = txt_w + 24
-            bx0 = width - bw - 16
-            draw.rounded_rectangle([(bx0, 10), (width - 16, 40)], radius=6, fill=badge_bg)
-            draw.text((bx0 + 12, 16), badge_txt, fill=(255, 255, 255, 255), font=f_badge)
+            b_pad = max(6, int(round(10 * ui_scale)))
+            bw = txt_w + 2 * b_pad
+            bx0 = width - bw - pad_x
+            by0 = max(3, int(round(7 * ui_scale)))
+            by1 = by0 + max(14, int(round(26 * ui_scale)))
+            draw.rounded_rectangle([(bx0, by0), (width - pad_x, by1)], radius=max(3, int(round(5 * ui_scale))), fill=badge_bg)
+            draw.text((bx0 + b_pad, by0 + max(1, int(round(4 * ui_scale)))), badge_txt, fill=(255, 255, 255, 255), font=f_badge)
 
-            max_ttl_px = bx0 - 30
+            max_ttl_px = bx0 - pad_x - 8
             ttl_disp = ttl
-            while len(ttl_disp) > 12 and draw.textlength(ttl_disp, font=f_title) > max_ttl_px:
+            while len(ttl_disp) > 10 and draw.textlength(ttl_disp, font=f_title) > max_ttl_px:
                 ttl_disp = ttl_disp[:-4].rstrip() + "..."
 
-            sub_disp = f"{robot_label}  |  t={t_pass_s:4.1f}s / {raw_dur_s:.1f}s  (slot {t_clip_s:4.1f}s / {target_dur_s:.1f}s)  |  {sub}"
-            max_sub_px = width - 32
-            while len(sub_disp) > 16 and draw.textlength(sub_disp, font=f_sub) > max_sub_px:
+            dur_info = f"t={t_shown_s:4.1f}/{shown_cap_s:.1f}s (of {raw_dur_s:.0f}s)" if raw_dur_s > target_dur_s + 0.5 else f"t={t_shown_s:4.1f}/{raw_dur_s:.1f}s"
+            sub_disp = f"{robot_label} | {dur_info} | {sub}"
+            max_sub_px = width - 2 * pad_x
+            while len(sub_disp) > 12 and draw.textlength(sub_disp, font=f_sub) > max_sub_px:
                 sub_disp = sub_disp[:-4].rstrip() + "..."
 
-            draw.text((16, 9), ttl_disp, fill=(248, 250, 252, 255), font=f_title)
-            draw.text((16, 39), sub_disp, fill=(148, 163, 184, 255), font=f_sub)
+            draw.text((pad_x, max(2, int(round(5 * ui_scale)))), ttl_disp, fill=(248, 250, 252, 255), font=f_title)
+            draw.text((pad_x, max(16, int(round(36 * ui_scale)))), sub_disp, fill=(148, 163, 184, 255), font=f_sub)
 
             proc.stdin.write(img.tobytes())
             total_frames += 1
@@ -317,11 +317,12 @@ def main() -> None:
     ap.add_argument("--playable", type=str, required=True, help="Path to *_highlights.npz")
     ap.add_argument("--out", type=str, required=True, help="Output .mp4 path")
     ap.add_argument("--clip-seconds", type=float, default=10.0, help="Seconds per non-collection clip")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=720)
-    ap.add_argument("--fps", type=int, default=50)
+    ap.add_argument("--width", type=int, default=512)
+    ap.add_argument("--height", type=int, default=288)
+    ap.add_argument("--fps", type=int, default=25)
+    ap.add_argument("--crf", type=int, default=30)
     args = ap.parse_args()
-    render_bundle_to_mp4(Path(args.playable), Path(args.out), args.clip_seconds, args.width, args.height, args.fps)
+    render_bundle_to_mp4(Path(args.playable), Path(args.out), args.clip_seconds, args.width, args.height, args.fps, args.crf)
 
 
 if __name__ == "__main__":

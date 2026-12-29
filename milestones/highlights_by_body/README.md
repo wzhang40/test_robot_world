@@ -1,6 +1,23 @@
-# Master Discovered Movement Highlights (One Playable Bundle Per Body / World)
+# Master Discovered Movement Highlights (One Playable Bundle + Compact `.mp4` Per Body / World)
 
 All clips are `100%` `fp64` CPU MuJoCo verified (`xfrc_applied === 0`, zero failed/unmastered `[LEARNING]` clips, best-per-task deduplicated while retaining working proof-of-concept skills from earlier loss functions).
+
+### Compact `.mp4` Videos (`512×288`, `25 FPS`, `CRF 30`, `17 MB` total)
+Each clip plays once for **at most `10 s`** (`min(raw_duration, 10.0 s)`, except continuous multi-skill `immortal_continuous_show` collections which play in full):
+
+| Body / World | Clips | Video Duration | Video File (`videos/`) | Size | Playable Bundle |
+| :--- | :---: | :---: | :--- | :---: | :--- |
+| `humanoid_neck` | `58` | `8m 28s` (`507.8s`) | `videos/humanoid_neck_highlights.mp4` | `8.1 MB` | `humanoid_neck_highlights.npz` |
+| `snake` | `16` | `1m 57s` (`116.5s`) | `videos/snake_highlights.mp4` | `1.4 MB` | `snake_highlights.npz` |
+| `humanoid_parkour_steps` | `16` | `1m 28s` (`87.5s`) | `videos/humanoid_parkour_steps_highlights.mp4` | `1.1 MB` | `humanoid_parkour_steps_highlights.npz` |
+| `triped_alien` | `15` | `1m 51s` (`111.3s`) | `videos/triped_alien_highlights.mp4` | `1.2 MB` | `triped_alien_highlights.npz` |
+| `scorpion_quad` | `15` | `1m 40s` (`100.1s`) | `videos/scorpion_quad_highlights.mp4` | `1.1 MB` | `scorpion_quad_highlights.npz` |
+| `humanoid_lunar_lowg` | `14` | `1m 43s` (`103.2s`) | `videos/humanoid_lunar_lowg_highlights.mp4` | `1.7 MB` | `humanoid_lunar_lowg_highlights.npz` |
+| `humanoid_slope15` | `14` | `1m 16s` (`75.9s`) | `videos/humanoid_slope15_highlights.mp4` | `983 KB` | `humanoid_slope15_highlights.npz` |
+| `humanoid_zero_g` | `5` | `36.3s` | `videos/humanoid_zero_g_highlights.mp4` | `267 KB` | `humanoid_zero_g_highlights.npz` |
+| `humanoid_titan_4m` | `4` | `40.0s` | `videos/humanoid_titan_4m_highlights.mp4` | `690 KB` | `humanoid_titan_4m_highlights.npz` |
+| `rover_open` | `3` | `30.0s` | `videos/rover_open_highlights.mp4` | `126 KB` | `rover_open_highlights.npz` |
+| `humanoid_mini_24cm` | `1` | `10.0s` | `videos/humanoid_mini_24cm_highlights.mp4` | `176 KB` | `humanoid_mini_24cm_highlights.npz` |
 
 ### Simulator Controls (`watch.py`)
 - **`[` or `Left-Arrow` (or `,`)** : Previous clip
