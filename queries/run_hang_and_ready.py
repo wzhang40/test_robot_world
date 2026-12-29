@@ -342,6 +342,7 @@ def main() -> None:
 
     for w in range(start_wave, end_wave + 1):
         t0 = time.perf_counter()
+        rng = np.random.default_rng(args.seed + w * 1009)
         jobs: list[dict[str, Any]] = []
         for _ in range(M):
             # 100% uniform across all G physical body parts and uniform 3D coordinates inside (cube_scale * L)^3!
@@ -443,8 +444,8 @@ def main() -> None:
 
     cand_up = upright_idxs if upright_idxs else list(range(len(stat_p)))
     max_up_elev = max((float(stat_p[i].get("body_elev_m", 0.0)) for i in cand_up), default=0.0)
-    # Among elevated upright zero-force postures (>= 60% of max upright elevation), pick highest intrinsic empowerment utility!
-    elev_up = [i for i in cand_up if float(stat_p[i].get("body_elev_m", 0.0)) >= 0.60 * max_up_elev] or cand_up
+    # Among elevated upright zero-force postures (>= 72% of max upright elevation), pick highest intrinsic empowerment utility!
+    elev_up = [i for i in cand_up if float(stat_p[i].get("body_elev_m", 0.0)) >= 0.72 * max_up_elev] or cand_up
     best_up_idx = max(elev_up, key=_combined_util)
     p_plus = stat_p[best_up_idx]
     ready_plus_info = _info_for(best_up_idx)
