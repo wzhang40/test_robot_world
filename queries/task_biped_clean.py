@@ -89,6 +89,7 @@ class CleanBipedTask:
         bio_p = _REPO_ROOT / "configs" / "biology" / f"{stem}_biology.json"
         self.bio: dict[str, Any] = json.loads(bio_p.read_text(encoding="utf-8")) if bio_p.is_file() else {}
         self.max_safe_pain = float(self.bio.get("max_safe_pain", 4.0))
+        self.safe_force_bw = float(self.bio.get("default_part_contact", {}).get("safe_force_bw", 2.6))
 
         self.cpu_ref = BlindRobotEnv(
             robot=robot, max_steps=0, frame_skip=10, action_smoothing=0.55, randomize_reset=False
@@ -279,6 +280,28 @@ class CleanBipedTask:
         log(f"[PARITY CHECK | {Path(self.robot).stem}] 120-substep max_qpos_err={max_q_err:.2e} | max_obs_err={max_o_err:.2e}")
         assert max_q_err < 1e-4, f"GPU/CPU qpos parity failed: {max_q_err}"
 
+    def _hardware_pain_gpu(self) -> torch.Tensor:
+        """First-principles hardware overload pain:
+          1. Joint-stop ligament overload (`lp` from `compute_normal_pain()`: passive stop torque > 1.1 tau_max or over-limit rad).
+          2. Impact / load shock exceeding datasheet `safe_force_bw * M * g` (e.g. `2.6 * body_weight` per link, so normal
+             1-foot stance `1.0..2.2 * body_weight` during standing/walking has zero false pain, while stomps/crashes hurt!).
+        """
+        _, lp = self.gpu_env.compute_normal_pain()
+        raw_touch = torch.clamp(self.gpu_env.sensordata[:, self.gpu_env._touch_idx], min=0.0)
+        f_safe = self.safe_force_bw * self.F0
+        impact_p = (torch.clamp(raw_touch - f_safe, min=0.0) / f_safe).sum(dim=-1)
+        return torch.clamp(lp + impact_p, 0.0, 25.0)
+
+    def _hardware_pain_cpu(self, env: BlindRobotEnv) -> float:
+        _, lp = env.compute_normal_pain()
+        f_safe = self.safe_force_bw * self.F0
+        impact_p = 0.0
+        for s in env._sensor_groups["touch"]:
+            ft = max(0.0, float(env.data.sensor(s).data[0]))
+            if ft > f_safe:
+                impact_p += (ft - f_safe) / f_safe
+        return float(min(25.0, lp + impact_p))
+
     def _com_gpu(self) -> torch.Tensor:
         return (torch.nan_to_num(self.xipos_g[:, self.b_ids_g, :], nan=0.0) * self.b_mass_g).sum(dim=1)
 
@@ -338,17 +361,42 @@ class CleanBipedTask:
         nw = int(w_ids.numel())
         if nw == 0:
             return
-        q_jit = 0.025 if self.mode == "stand" else 0.015
-        v_jit = 0.045 if self.mode == "stand" else 0.025
+        # Reset cleanly at `q_home` first (zero floor penetration!), then perturb ONLY joint angles, root orientation & velocities
         self.gpu_env.branch_from_snapshots(
             w_ids,
             self.q_home_g.expand(nw, -1),
             self.v_home_g.expand(nw, -1),
             self.a_home_g.expand(nw, -1),
-            q_jitter=q_jit,
-            v_jitter=v_jit,
+            q_jitter=0.0,
+            v_jitter=0.0,
         )
-        # Keep soles above floor penetration after q_jitter
+        ang_jit = 0.020 if self.mode == "stand" else 0.012
+        vel_jit = 0.040 if self.mode == "stand" else 0.020
+        # Lift root z by +1.5 mm so small joint perturbations never embed soles inside floor plane
+        if self.cpu_ref._root_freejoint_name:
+            ra = self.root_qadr
+            self.gpu_env.qpos[w_ids, ra + 2] = self.q_home_g[0, ra + 2] + 0.0015
+            dq = ang_jit * torch.randn((nw, 3), device=self.device)
+            q_cur = self.gpu_env.qpos[w_ids, ra + 3 : ra + 7]
+            q_pert = torch.cat([torch.ones((nw, 1), device=self.device), 0.5 * dq], dim=-1)
+            q_pert = q_pert / torch.linalg.norm(q_pert, dim=-1, keepdim=True)
+            # Small-angle quaternion perturbation `q_pert * q_cur` (at q_home=[1,0,0,0], q_pert * I == q_pert)
+            w1, x1, y1, z1 = q_pert[:, 0:1], q_pert[:, 1:2], q_pert[:, 2:3], q_pert[:, 3:4]
+            w2, x2, y2, z2 = q_cur[:, 0:1], q_cur[:, 1:2], q_cur[:, 2:3], q_cur[:, 3:4]
+            self.gpu_env.qpos[w_ids, ra + 3 : ra + 7] = torch.cat([
+                w1*w2 - x1*x2 - y1*y2 - z1*z2,
+                w1*x2 + x1*w2 + y1*z2 - z1*y2,
+                w1*y2 - x1*z2 + y1*w2 + z1*x2,
+                w1*z2 + x1*y2 - y1*x2 + z1*w2,
+            ], dim=-1)
+        j_lo = torch.tensor(self.cpu_ref._jnt_low, dtype=torch.float32, device=self.device).unsqueeze(0)
+        j_hi = torch.tensor(self.cpu_ref._jnt_high, dtype=torch.float32, device=self.device).unsqueeze(0)
+        qj_new = self.qj_home_g + ang_jit * torch.randn((nw, len(self.j_qadrs)), device=self.device)
+        self.gpu_env.qpos[w_ids.unsqueeze(-1), self.j_qadrs_g.unsqueeze(0)] = torch.clamp(qj_new, j_lo + 0.03, j_hi - 0.03)
+        self.gpu_env.qvel[w_ids] = (vel_jit * self.v0) * torch.randn((nw, self.cpu_ref.model.nv), device=self.device) * 0.25
+        if self.gpu_env._forward_graph is not None:
+            wp.capture_launch(self.gpu_env._forward_graph)
+
         self.prev_act[w_ids] = self.a_home_g.expand(nw, -1)
         self.prev_com[w_ids] = self._com_gpu()[w_ids]
         self.vcom[w_ids] = 0.0
@@ -390,8 +438,8 @@ class CleanBipedTask:
             if bool(start_push.any()):
                 pi = torch.where(start_push)[0]
                 ang = 2.0 * math.pi * torch.rand(int(pi.numel()), device=self.device)
-                # 3-tick impulse of 0.05..0.14 M v_0 -> F = dP / (3 * dt)
-                imp = (0.05 + 0.09 * torch.rand(int(pi.numel()), device=self.device)) * self.total_mass * self.v0
+                # 3-tick impulse of 0.02..0.06 M v_0 (~0.08..0.22 m/s CoM velocity nudge, realistic human shove!)
+                imp = (0.02 + 0.04 * torch.rand(int(pi.numel()), device=self.device)) * self.total_mass * self.v0
                 f_mag = imp / max(3.0 * self.dt, 1e-4)
                 self.push_f[pi] = f_mag.unsqueeze(-1) * (
                     torch.cos(ang).unsqueeze(-1) * self.uf_g + torch.sin(ang).unsqueeze(-1) * self.ll_g
@@ -419,8 +467,7 @@ class CleanBipedTask:
         h_now = (c_after * self.n0_g).sum(dim=-1) - self.z_floor
         u_min, f_min = self._ref_align_gpu()
         nf_touch = self._non_foot_touch_gpu()
-        cp, lp = self.gpu_env.compute_normal_pain()
-        pain = cp + lp
+        pain = self._hardware_pain_gpu()
 
         # Strict common-sense upright & feet-only termination rules
         min_u_thresh = 0.75 if self.mode == "stand" else 0.70
@@ -671,8 +718,7 @@ class CleanBipedTask:
                 prev_a = act.copy()
                 env.step(act)
 
-                cp_t, lp_t = env.compute_normal_pain()
-                pt = float(cp_t + lp_t)
+                pt = self._hardware_pain_cpu(env)
                 pain_sum += pt
                 max_pain_all = max(max_pain_all, pt)
 
