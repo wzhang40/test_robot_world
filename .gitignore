@@ -14,6 +14,7 @@ MUJOCO_LOG.TXT
 *.pth
 *.npz
 *.mcap
+*.mp4
 /tmp/
 
 # Explicitly version-control compact frozen milestone bundles (<3 MB)
