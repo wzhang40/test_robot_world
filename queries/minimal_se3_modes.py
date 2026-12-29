@@ -795,6 +795,7 @@ def train_mode_chunk(
         return torch.as_tensor(arr, dtype=dtype, device=device)[k_idx]
 
     is_spin_e = _mk_t("is_spin", torch.bool)
+    pure_spin_e = _mk_t("pure_spin", torch.bool)
     a_up_e = _mk_t("a_up")
     a_fwd_e = _mk_t("a_fwd")
     b_lock_e = _mk_t("b_lock")
@@ -943,6 +944,7 @@ def train_mode_chunk(
                     rew, ng, out_n = compute_direct_mode_reward_gpu(
                         c_nxt, st["vcom"], Rb_nxt, st["wb"], _power_norm_gpu(), n0_t, u_front_e, is_spin_e,
                         a_up_e, a_fwd_e, b_lock_e, w_lock_e, spin_sgn_e, h_min_e, h_max_e, h_scale_e, v0, args.cot_weight,
+                        pure_spin_env=pure_spin_e,
                     )
                     om_w_step = torch.matmul(Rb_nxt, st["wb"].unsqueeze(-1)).squeeze(-1)
                     om_par_step = spin_sgn_e * (om_w_step * w_lock_e).sum(dim=-1)
@@ -1040,6 +1042,12 @@ def train_mode_chunk(
 
         if upd % int(args.eval_every) == 0 or upd == int(args.updates) or _STOP_REQUESTED:
             latest_eval_recs = on_eval_callback(upd, ac, pools, opt)
+            if getattr(args, "stop_on_mastery", False) and latest_eval_recs:
+                c_names = {m["name"] for m in chunk_modes}
+                c_recs = [r for r in latest_eval_recs if r["name"] in c_names]
+                if c_recs and all(bool(r["sustained_free_floor"]) and float(r["in_niche_pct"]) >= 99.9 for r in c_recs):
+                    log(f"[EARLY-STOP ON MASTERY] All {len(c_recs)} active mode(s) mastered with 100% in-niche at Upd {upd}!")
+                    break
 
     return {k: v.detach().cpu() for k, v in ac.state_dict().items()}, pools, latest_eval_recs
 
@@ -1138,7 +1146,8 @@ def evaluate_modes_fp64_cpu(
             dx_ss = float(np.dot(c_seq[-1] - c_seq[T_set], u_f))
             v_ss = dx_ss / max(n_ss * dt, 1e-6)
             spin_ok = (not md["is_spin"]) or (mean_om_val >= (0.40 / max(tau0, 1e-4)))
-            ok_curr = (not fell) and (v_ss > 0.04 * v0) and spin_ok
+            vel_ok = bool(md.get("pure_spin", False)) or (v_ss > 0.04 * v0)
+            ok_curr = (not fell) and vel_ok and spin_ok
             pack = (ok_curr, sl_i == 0, v_ss, dx_tot, q_seq, c_seq, mech_e, mean_om_val, ng_cnt / n_ss, active_ticks)
             if best_pack is None or (pack[0], pack[2] + 0.25 * max(pack[7], 0.0)) > (best_pack[0], best_pack[2] + 0.25 * max(best_pack[7], 0.0)):
                 best_pack = pack
@@ -1202,6 +1211,7 @@ def main() -> None:
     ap.add_argument("--verify-ticks", type=int, default=750, help="30.0s authoritative fp64 CPU free-floor verification")
     ap.add_argument("--cot-weight", type=float, default=0.0, help="Optional mechanical power CoT weight (default 0.0)")
     ap.add_argument("--lr", type=float, default=2.8e-4)
+    ap.add_argument("--stop-on-mastery", action="store_true", help="Stop chunk immediately once all active modes achieve 30s 100%% in-niche mastery")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=2026)
     args = ap.parse_args()

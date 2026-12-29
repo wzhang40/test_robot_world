@@ -1179,29 +1179,32 @@ def evaluate_jumps_fp64_cpu(
     v_seed: np.ndarray,
     a_seed: np.ndarray,
     ep_steps: int,
+    active_specs: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], Image.Image]:
+    specs = active_specs if active_specs is not None else JUMP_SPECS
     env = BlindRobotEnv(robot=robot, max_steps=0, frame_skip=10, action_smoothing=0.55, randomize_reset=False)
     env.reset(seed=0)
     dt = float(env.model.opt.timestep * env.frame_skip)
     rend = mujoco.Renderer(env.model, height=172, width=235)
 
-    ac_cpu = MultiModeActorCritic(len(JUMP_SPECS), ac.obs_dim, ac.act_dim, hidden=ac.hidden)
+    ac_cpu = MultiModeActorCritic(len(specs), ac.obs_dim, ac.act_dim, hidden=ac.hidden)
     ac_cpu.load_state_dict({k: v.detach().cpu() for k, v in ac.state_dict().items()})
     ac_cpu.eval()
     summaries, entries, rows = [], [], []
     metric_keys = ["best_z_max", "best_z_com", "best_z_min", "completed_air_time", "completed_air_com", "best_con_gap"]
 
-    for ki, sp in enumerate(JUMP_SPECS):
+    for ki, sp in enumerate(specs):
+        oid = int(sp["id"])
         def _pol_k(_t: int, ob_c: np.ndarray, _k: int = ki) -> np.ndarray:
             with torch.no_grad():
                 return ac_cpu.act_single_cpu(_k, torch.from_numpy(ob_c)).numpy()
 
         res = rollout_jump_fp64_cpu(
             env, basis, phys_gids, u_front, l_left, n0_up, z_floor, L, v0, tau0,
-            q_seed, v_seed, a_seed, ep_steps, _pol_k, obj_id=ki,
+            q_seed, v_seed, a_seed, ep_steps, _pol_k, obj_id=oid,
         )
-        val = float(res[metric_keys[ki]])
-        pk_tick = int(res["peak_ticks"][ki])
+        val = float(res[metric_keys[oid]])
+        pk_tick = int(res["peak_ticks"][oid])
         rec = {
             "mode_id": ki,
             "name": sp["name"],
@@ -1263,6 +1266,8 @@ def main() -> None:
     ap.add_argument("--updates", type=int, default=500)
     ap.add_argument("--eval-every", type=int, default=50)
     ap.add_argument("--lr", type=float, default=2.8e-4)
+    ap.add_argument("--objectives", type=str, default="0,1,2,3,4,5", help="Comma-separated jump objective IDs 0..5 (e.g. '2' for 03_highest_lowest_point)")
+    ap.add_argument("--L-m", type=float, default=None, help="Optional common-sense expanded body span L (m)")
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed", type=int, default=2026)
     args = ap.parse_args()
@@ -1272,7 +1277,9 @@ def main() -> None:
     t_wall0 = time.perf_counter()
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
 
-    K = len(JUMP_SPECS)
+    obj_ids = [int(x.strip()) for x in str(args.objectives).split(",") if x.strip()]
+    active_specs = [JUMP_SPECS[i] for i in obj_ids]
+    K = len(active_specs)
     M_hw = int(args.envs_per_mode)
     N_hw = K * M_hw
     T_ep = int(args.episode_steps)
@@ -1290,7 +1297,7 @@ def main() -> None:
 
     probe_gpu = UniversalMjWarpEnv(robot=args.robot, num_envs=16, frame_skip=10, action_smoothing=0.55, device=str(device))
     morph = introspect_morphology(probe_gpu)
-    L = float(morph["L_span"])
+    L = float(args.L_m) if args.L_m is not None else float(morph["L_span"])
     obs_dim = int(probe_gpu.obs_dim + 15)
     act_dim = int(probe_gpu.act_dim)
     del probe_gpu
@@ -1342,7 +1349,7 @@ def main() -> None:
     xipos_g = wp.to_torch(gpu_env.mjw_data.xipos)
     n0_t = torch.as_tensor(n0_up, dtype=torch.float32, device=device).view(1, 3)
     uf_t = torch.as_tensor(u_front, dtype=torch.float32, device=device).view(1, 3)
-    k_env = torch.arange(K, dtype=torch.long, device=device).repeat_interleave(M_hw)
+    k_env = torch.tensor(obj_ids, dtype=torch.long, device=device).repeat_interleave(M_hw)
     ids_all = torch.arange(N_hw, dtype=torch.long, device=device)
 
     q_seed_g = torch.as_tensor(q_seed, dtype=torch.float32, device=device).unsqueeze(0)
@@ -1369,7 +1376,7 @@ def main() -> None:
         t_ev = time.perf_counter()
         sums, ents, film = evaluate_jumps_fp64_cpu(
             ac, args.robot, basis, phys_gids, u_front, l_left, n0_up, z_floor,
-            L, v0, tau0, q_seed, v_seed, a_seed, T_ep,
+            L, v0, tau0, q_seed, v_seed, a_seed, T_ep, active_specs=active_specs,
         )
         film.save(save_dir / "visual_jumps_filmstrip.png")
         film.save(save_dir / f"visual_upd{upd_i:03d}.png")
@@ -1386,9 +1393,9 @@ def main() -> None:
                 "z_floor": float(z_floor),
                 "ep_steps": T_ep,
             }
-            for sp in JUMP_SPECS
+            for sp in active_specs
         ]
-        pools_meta = [[(q_seed.copy(), v_seed.copy(), a_seed.copy())] for _ in JUMP_SPECS]
+        pools_meta = [[(q_seed.copy(), v_seed.copy(), a_seed.copy())] for _ in active_specs]
         payload = {
             "solver": "minimal_physics_jumps_v1",
             "robot": args.robot,
@@ -1563,15 +1570,15 @@ def main() -> None:
         if upd % 10 == 0 or upd == 1:
             sps = int((K * tot_k) / max(time.perf_counter() - t_u0, 1e-4))
             with torch.no_grad():
-                zm_k = tracker.best_z_max.view(K, M_hw)[0].max().item()
-                zc_k = tracker.best_z_com.view(K, M_hw)[1].max().item()
-                zl_k = tracker.best_z_min.view(K, M_hw)[2].max().item()
-                at_k = tracker.best_air_time.view(K, M_hw)[3].max().item()
-                ac_k = tracker.best_air_com.view(K, M_hw)[4].max().item()
-                cg_k = tracker.best_con_gap.view(K, M_hw)[5].max().item()
+                zm_k = tracker.best_z_max.max().item()
+                zc_k = tracker.best_z_com.max().item()
+                zl_k = tracker.best_z_min.max().item()
+                at_k = tracker.best_air_time.max().item()
+                ac_k = tracker.best_air_com.max().item()
+                cg_k = tracker.best_con_gap.max().item()
             log(
                 f"[Jumps Upd {upd:03d}/{args.updates} | {sps:,} sps] GPU batch max: "
-                f"z_max={zm_k:.2f}m | z_CoM={zc_k:.2f}m | z_min={zl_k:.2f}m | "
+                f"z_max={zm_k:.2f}m | z_CoM={zc_k:.2f}m | z_min={zl_k:.3f}m | "
                 f"t_air={at_k:.3f}s | d_CoM={ac_k:.2f}m | gap={cg_k:.2f}m"
             )
 
