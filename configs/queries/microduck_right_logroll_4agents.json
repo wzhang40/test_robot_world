@@ -1,0 +1,11 @@
+{
+  "name": "microduck_right_logroll_4agents",
+  "description": "Pollen MicroDuck horizontal log-roll around the world transverse right/left axis (+Y/-Y) traveling forward (+X): 4 independent agents.",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "a0_right_axis_logroll_headL", "up": "-xml_left", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a1_right_axis_logroll_headL", "up": "-xml_left", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a0_right_axis_logroll_headR", "up": "+xml_left", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a1_right_axis_logroll_headR", "up": "+xml_left", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"}
+  ]
+}
