@@ -2,8 +2,9 @@
 
 All clips are `100%` `fp64` CPU MuJoCo verified (`xfrc_applied === 0`, zero failed/unmastered `[LEARNING]` clips, best-per-task deduplicated while retaining working proof-of-concept skills from earlier loss functions).
 
-### Compact `.mp4` Videos (`512×288`, `25 FPS`, `CRF 30`, `17 MB` total)
-Each clip plays once for **at most `10 s`** (`min(raw_duration, 10.0 s)`, except continuous multi-skill `immortal_continuous_show` collections which play in full):
+### Compact `.mp4` Videos (`512×288`, `25 FPS`, `CRF 30`, `17 MB` total) + Web Chapter Player (`index.html`)
+- **Interactive Chapter & Grid Player:** Open `milestones/highlights_by_body/index.html` locally in any browser, or via GitHub Pages (`https://wzhang40.github.io/test_robot_world/milestones/highlights_by_body/` when *Settings $\to$ Pages $\to$ `main` / `/ (root)`* is enabled). Supports clicking any of the `161` clip chapters and keyboard navigation (`[`/`Left`, `]`/`Right`, `1..9,0`, `P`, `R`).
+- Each clip plays once for **at most `10 s`** (`min(raw_duration, 10.0 s)`, except continuous multi-skill `immortal_continuous_show` collections which play in full):
 
 | Body / World | Clips | Video Duration | Video File (`videos/`) | Size | Playable Bundle |
 | :--- | :---: | :---: | :--- | :---: | :--- |
