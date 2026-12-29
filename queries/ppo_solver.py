@@ -170,6 +170,7 @@ def run_modular_ppo(
     lr: float = 2.8e-4,
     eval_every: int = 50,
     resume: bool = False,
+    init_weights: str | None = None,
     stop_flag_fn: Any = None,
 ) -> dict[str, Any]:
     """Train any `TaskPlugin` x `ExplorationController` combination with atomic stop/resume & `60 FPS` outputs."""
@@ -193,6 +194,13 @@ def run_modular_ppo(
         hidden_code_dim=explorer.hidden_code_dim,
         has_craziness_channel=explorer.has_craziness_channel,
     ).to(device)
+    init_bias = getattr(task, "init_action_bias", None)
+    if init_bias is not None:
+        b_t = torch.as_tensor(init_bias, dtype=torch.float32, device=device).view(1, 1, act_dim).expand(K, 1, act_dim)
+        ac.a_out.bias.data.copy_(b_t)
+    init_ls = getattr(task, "init_log_std", None)
+    if init_ls is not None:
+        ac.log_std.data.fill_(float(init_ls))
     opt = torch.optim.AdamW(ac.parameters(), lr=float(lr), eps=1e-5)
 
     start_upd = 1
@@ -206,6 +214,21 @@ def run_modular_ppo(
             explorer.load_state_dict(rck["explorer"])
         start_upd = int(rck.get("update", 0)) + 1
         log(f"[RESUME] Loaded {res_p} -> continuing from Update {start_upd}/{updates}")
+    elif init_weights is not None and Path(init_weights).is_file():
+        wck = torch.load(init_weights, map_location="cpu", weights_only=False)
+        wsd = wck["model"]
+        cur_sd = ac.state_dict()
+        for k_p, v_p in wsd.items():
+            if k_p.startswith("c_"):
+                continue  # Let critic warm up cleanly to new task reward during first 3 critic-only updates!
+            if k_p in cur_sd:
+                if v_p.shape == cur_sd[k_p].shape:
+                    cur_sd[k_p].copy_(v_p)
+                elif v_p.shape[0] == 1 and cur_sd[k_p].shape[0] == K and v_p.shape[1:] == cur_sd[k_p].shape[1:]:
+                    cur_sd[k_p].copy_(v_p.expand_as(cur_sd[k_p]))
+        ac.load_state_dict(cur_sd)
+        ac.log_std.data.clamp_(min=-1.75)
+        log(f"[WARM-START] Loaded actor + obs stats from {init_weights} (critic 3-upd warmup active)")
 
     def _assemble_obs(task_obs_nd: torch.Tensor, extra_ne: torch.Tensor | None) -> torch.Tensor:
         if extra_ne is None:

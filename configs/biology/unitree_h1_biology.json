@@ -1,8 +1,11 @@
 {
-  "description": "Datasheet-derived local hardware noise and structural overload specs for Unitree H1 (47 kg, 19 PMSM motors, 14-15 bit encoders, industrial MEMS IMU).",
+  "description": "Datasheet-derived local hardware noise, structural overload specs, common-sense body orientation links, and foot support links for Unitree H1.",
   "motor_noise": 0.02,
   "sensor_noise": 0.015,
-  "pain_weight": 0.25,
+  "pain_weight": 1.0,
+  "max_safe_pain": 4.0,
+  "reference_bodies": ["pelvis", "torso_link"],
+  "foot_bodies": ["left_ankle_link", "right_ankle_link"],
   "endurance_effort_ratio": 0.35,
   "fatigue_exhaust_tau0": 10.0,
   "fatigue_recover_tau0": 12.0,
