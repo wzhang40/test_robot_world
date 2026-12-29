@@ -1,0 +1,13 @@
+{
+  "name": "microduck_back_and_invlow_6agents",
+  "description": "4 fresh independent agents (--seed 2027) for MicroDuck upright_back_high + 2 independent agents for inverted low (-xml_up, low).",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "a0_upright_back_high", "up": "+xml_up", "forward": "-xml_fwd", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a1_upright_back_high", "up": "+xml_up", "forward": "-xml_fwd", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a2_upright_back_high", "up": "+xml_up", "forward": "-xml_fwd", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a3_upright_back_high", "up": "+xml_up", "forward": "-xml_fwd", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a0_upside_down_front_low", "up": "-xml_up", "forward": "+xml_fwd", "spin": "none", "height": "low"},
+    {"name": "a1_upside_down_front_low", "up": "-xml_up", "forward": "+xml_fwd", "spin": "none", "height": "low"}
+  ]
+}
