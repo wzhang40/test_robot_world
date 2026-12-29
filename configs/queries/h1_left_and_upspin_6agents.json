@@ -1,0 +1,13 @@
+{
+  "name": "h1_left_and_upspin_6agents",
+  "description": "3 independent zero-weight-sharing agents each for Unitree H1 upright_left_high and up_axis_spin_walk.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_upright_left_high", "up": "+xml_up", "forward": "+xml_left", "spin": "none",   "height": "high", "h_min_m": 0.84},
+    {"name": "a1_upright_left_high", "up": "+xml_up", "forward": "+xml_left", "spin": "none",   "height": "high", "h_min_m": 0.84},
+    {"name": "a2_upright_left_high", "up": "+xml_up", "forward": "+xml_left", "spin": "none",   "height": "high", "h_min_m": 0.84},
+    {"name": "a0_up_axis_spin_walk", "up": "+xml_up", "forward": "+xml_fwd",  "spin": "up_ccw", "height": "high", "h_min_m": 0.84},
+    {"name": "a1_up_axis_spin_walk", "up": "+xml_up", "forward": "+xml_fwd",  "spin": "up_ccw", "height": "high", "h_min_m": 0.84},
+    {"name": "a2_up_axis_spin_walk", "up": "+xml_up", "forward": "+xml_fwd",  "spin": "up_ccw", "height": "high", "h_min_m": 0.84}
+  ]
+}

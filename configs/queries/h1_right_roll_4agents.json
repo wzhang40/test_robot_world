@@ -1,0 +1,11 @@
+{
+  "name": "h1_right_roll_4agents",
+  "description": "4 independent zero-weight-sharing agents for Unitree H1 right_axis_forward_roll.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_right_axis_forward_roll", "up": "+xml_up", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a1_right_axis_forward_roll", "up": "+xml_up", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a2_right_axis_forward_roll", "up": "+xml_up", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a3_right_axis_forward_roll", "up": "+xml_up", "forward": "+xml_fwd", "spin": "right_fwd", "height": "any"}
+  ]
+}

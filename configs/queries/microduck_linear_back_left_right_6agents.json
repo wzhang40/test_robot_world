@@ -1,0 +1,13 @@
+{
+  "name": "microduck_linear_back_left_right_6agents",
+  "description": "2 independent zero-weight-sharing agents per direction (backward, left, right) on Pollen MicroDuck.",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "a0_upright_back_high",  "up": "+xml_up", "forward": "-xml_fwd",  "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a1_upright_back_high",  "up": "+xml_up", "forward": "-xml_fwd",  "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a0_upright_left_high",  "up": "+xml_up", "forward": "+xml_left", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a1_upright_left_high",  "up": "+xml_up", "forward": "+xml_left", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a0_upright_right_high", "up": "+xml_up", "forward": "-xml_left", "spin": "none", "height": "high", "h_min_m": 0.108},
+    {"name": "a1_upright_right_high", "up": "+xml_up", "forward": "-xml_left", "spin": "none", "height": "high", "h_min_m": 0.108}
+  ]
+}
