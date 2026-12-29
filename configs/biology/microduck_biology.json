@@ -1,0 +1,13 @@
+{
+  "description": "Datasheet-derived local hardware noise and structural overload specs for Pollen MicroDuck (14 Dynamixel XL330-M288-T servos @ 0.96 Nm on 2S LiPo, 12-bit encoders, MEMS IMU).",
+  "motor_noise": 0.03,
+  "sensor_noise": 0.02,
+  "pain_weight": 0.25,
+  "endurance_effort_ratio": 0.35,
+  "fatigue_exhaust_tau0": 10.0,
+  "fatigue_recover_tau0": 12.0,
+  "default_part_contact": {
+    "safe_force_bw": 2.6,
+    "fragility_mult": 1.0
+  }
+}
