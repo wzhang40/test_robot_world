@@ -2,13 +2,15 @@
 
 All clips are `100%` `fp64` CPU MuJoCo verified (`xfrc_applied === 0`, zero failed/unmastered `[LEARNING]` clips, best-per-task deduplicated while retaining working proof-of-concept skills from earlier loss functions).
 
-### Compact `.mp4` Videos (`512×288`, `25 FPS`, `CRF 30`, `17 MB` total) + Web Chapter Player (`index.html`)
-- **Interactive Chapter & Grid Player:** Open `milestones/highlights_by_body/index.html` locally in any browser, or via GitHub Pages (`https://wzhang40.github.io/test_robot_world/milestones/highlights_by_body/` when *Settings $\to$ Pages $\to$ `main` / `/ (root)`* is enabled). Supports clicking any of the `161` clip chapters and keyboard navigation (`[`/`Left`, `]`/`Right`, `1..9,0`, `P`, `R`).
+### Compact `.mp4` Videos (`512×288`, `25 FPS`, `CRF 30`, `18 MB` total) + Web Chapter Player (`index.html`)
+- **Interactive Chapter & Grid Player:** Open `milestones/highlights_by_body/index.html` locally in any browser, or via GitHub Pages (`https://wzhang40.github.io/test_robot_world/milestones/highlights_by_body/` when *Settings $\to$ Pages $\to$ `main` / `/ (root)`* is enabled). Supports clicking any of the `181` clip chapters and keyboard navigation (`[`/`Left`, `]`/`Right`, `1..9,0`, `P`, `R`).
 - Each clip plays once for **at most `10 s`** (`min(raw_duration, 10.0 s)`, except continuous multi-skill `immortal_continuous_show` collections which play in full):
 
 | Body / World | Clips | Video Duration | Video File (`videos/`) | Size | Playable Bundle |
 | :--- | :---: | :---: | :--- | :---: | :--- |
 | `humanoid_neck` | `58` | `8m 28s` (`507.8s`) | `videos/humanoid_neck_highlights.mp4` | `8.1 MB` | `humanoid_neck_highlights.npz` |
+| `unitree_h1` | `10` | `1m 36s` (`96.5s`) | `videos/unitree_h1_highlights.mp4` | `904 KB` | `unitree_h1_highlights.npz` |
+| `microduck` | `10` | `1m 35s` (`94.7s`) | `videos/microduck_highlights.mp4` | `1.08 MB` | `microduck_highlights.npz` |
 | `snake` | `16` | `1m 57s` (`116.5s`) | `videos/snake_highlights.mp4` | `1.4 MB` | `snake_highlights.npz` |
 | `humanoid_parkour_steps` | `16` | `1m 28s` (`87.5s`) | `videos/humanoid_parkour_steps_highlights.mp4` | `1.1 MB` | `humanoid_parkour_steps_highlights.npz` |
 | `triped_alien` | `15` | `1m 51s` (`111.3s`) | `videos/triped_alien_highlights.mp4` | `1.2 MB` | `triped_alien_highlights.npz` |
@@ -243,3 +245,33 @@ All clips are `100%` `fp64` CPU MuJoCo verified (`xfrc_applied === 0`, zero fail
 - **#03** (`strange_exotic_freeze`, `4.04s`): [03/05] [STRANGE_EXOTIC_FREEZE] ExoticFreeze con=0 novelty=1.24(>=0.18) endCoM=0.48m tailSpd=0.07m/s
 - **#04** (`acrobatic_spin_or_flip`, `4.28s`): [04/05] [ACROBATIC_SPIN_OR_FLIP] AcrobaticRotation axis=2 rot=402deg tailSpd=0.23m/s
 - **#05** (`hang_and_stand`, `2.28s`): [05/05] [HANG_AND_STAND] Hang&Stand[torso] partElev=0.39m bodyElev=0.52m (2.2s F=0)
+
+## `unitree_h1_highlights.npz` (10 verified highlights | `configs/robots/unitree_h1.xml`)
+```bash
+.venv/bin/python watch.py --playable milestones/highlights_by_body/unitree_h1_highlights.npz
+```
+- **#01** (`01_upright_front_high`, `30.0s`): [01/10] [01_upright_front_high | spin=none h=high] v=5.55m/s (+161.5m/30s) [MASTERED_FROM_REST]
+- **#02** (`02_upright_back_high`, `30.0s`): [02/10] [02_upright_back_high | spin=none h=high] v=2.98m/s (+87.9m/30s) [MASTERED_FROM_REST]
+- **#03** (`03_upright_left_high`, `30.0s`): [03/10] [03_upright_left_high | spin=none h=high] v=2.82m/s (+82.6m/30s) [MASTERED_FROM_REST]
+- **#04** (`04_upright_right_high`, `30.0s`): [04/10] [04_upright_right_high | spin=none h=high] v=3.64m/s (+106.6m/30s) [MASTERED_FROM_REST]
+- **#05** (`05_up_axis_pure_spin`, `30.0s`): [05/10] [05_up_axis_pure_spin | spin=up_ccw h=high] omega=14.62rad/s (+69.1 revs/30s) [MASTERED_FROM_REST]
+- **#06** (`06_up_axis_spin_walk`, `30.0s`): [06/10] [06_up_axis_spin_walk | spin=up_ccw h=high] v=2.36m/s (+68.0m/30s) | 6.94rad/s (+32.1 revs) [MASTERED_FROM_REST]
+- **#07** (`07_right_axis_logroll`, `30.0s`): [07/10] [07_right_axis_logroll | spin=right_fwd h=any] v=1.24m/s (+36.6m/30s) | 5.77rad/s (+27.0 revs) [MASTERED_FROM_REST]
+- **#08** (`08_right_axis_somersault`, `30.0s`): [08/10] [08_right_axis_somersault | spin=right_fwd h=any] v=1.12m/s (+33.0m/30s) | 1.62rad/s (+3.7 somersaults) [MASTERED_FROM_REST]
+- **#09** (`09_jump_highest_point`, `8.0s`): [09/10] [01_highest_point] peak=2.416 m (+0.620 m above stand, at t=0.36s)
+- **#10** (`10_jump_highest_com`, `8.0s`): [10/10] [02_highest_com] peak=1.510 m (+0.502 m CoM leap, 1.227 m clearance, at t=0.48s)
+
+## `microduck_highlights.npz` (10 verified highlights | `configs/robots/microduck.xml`)
+```bash
+.venv/bin/python watch.py --playable milestones/highlights_by_body/microduck_highlights.npz
+```
+- **#01** (`01_upright_front_high`, `30.0s`): [01/10] [01_upright_front_high | spin=none h=high] v=0.28m/s (+8.5m/30s) [MASTERED_FROM_REST]
+- **#02** (`02_upright_left_high`, `30.0s`): [02/10] [02_upright_left_high | spin=none h=high] v=0.72m/s (+21.3m/30s) [MASTERED_FROM_REST]
+- **#03** (`03_upright_right_high`, `30.0s`): [03/10] [03_upright_right_high | spin=none h=high] v=0.74m/s (+22.0m/30s) [MASTERED_FROM_REST]
+- **#04** (`04_upside_down_front_low`, `30.0s`): [04/10] [04_upside_down_front_low | spin=none h=low] v=0.36m/s (+10.8m/30s) [MASTERED_FROM_REST]
+- **#05** (`05_up_axis_pure_spin`, `30.0s`): [05/10] [05_up_axis_pure_spin | spin=up_ccw h=high] omega=7.80rad/s (+37.3 revs/30s) [MASTERED_FROM_REST]
+- **#06** (`06_up_axis_spin_walk`, `30.0s`): [06/10] [06_up_axis_spin_walk | spin=up_ccw h=high] v=0.72m/s (+21.4m/30s) | 9.50rad/s (+45.1 revs) [MASTERED_FROM_REST]
+- **#07** (`07_right_axis_logroll`, `30.0s`): [07/10] [07_right_axis_logroll | spin=right_fwd h=any] v=0.45m/s (+13.5m/30s) | 6.87rad/s (+32.6 revs) [MASTERED_FROM_REST]
+- **#08** (`08_jump_lowest_point`, `8.0s`): [08/10] [03_highest_lowest_point] peak=0.070 m airborne clearance (t_air=0.136s, at t=0.32s)
+- **#09** (`09_jump_highest_point`, `8.0s`): [09/10] [01_highest_point] peak=0.339 m (+7.2 cm above stand, at t=0.24s)
+- **#10** (`10_jump_highest_com`, `8.0s`): [10/10] [02_highest_com] peak=0.187 m (+5.5 cm CoM rise, at t=0.40s)

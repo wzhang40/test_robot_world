@@ -416,6 +416,166 @@
     ]
   },
   {
+    "bundle_file": "milestones/highlights_by_body/unitree_h1_highlights.npz",
+    "robot": "configs/robots/unitree_h1.xml",
+    "group": "external_real_hardware",
+    "num_clips": 10,
+    "size_kb": 601.8,
+    "watch_command": ".venv/bin/python watch.py --playable milestones/highlights_by_body/unitree_h1_highlights.npz",
+    "clips": [
+      {
+        "clip_num": 1,
+        "category": "01_upright_front_high",
+        "title": "[01/10] [01_upright_front_high | spin=none h=high] v=5.55m/s (+161.5m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.90m (minZ=0.81m) | in_niche=100% | net_omega=0.50rad/s | CoT=1.38 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 2,
+        "category": "02_upright_back_high",
+        "title": "[02/10] [02_upright_back_high | spin=none h=high] v=2.98m/s (+87.9m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=1.02m (minZ=0.86m) | in_niche=100% | net_omega=0.08rad/s | CoT=1.33 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 3,
+        "category": "03_upright_left_high",
+        "title": "[03/10] [03_upright_left_high | spin=none h=high] v=2.82m/s (+82.6m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.96m (minZ=0.84m) | in_niche=100% | net_omega=0.25rad/s | CoT=1.26 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 4,
+        "category": "04_upright_right_high",
+        "title": "[04/10] [04_upright_right_high | spin=none h=high] v=3.64m/s (+106.6m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.97m (minZ=0.74m) | in_niche=100% | net_omega=0.37rad/s | CoT=1.59 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 5,
+        "category": "05_up_axis_pure_spin",
+        "title": "[05/10] [05_up_axis_pure_spin | spin=up_ccw h=high] omega=14.62rad/s (+69.1 revs/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=1.02m (minZ=0.98m) | in_niche=100% | v=-0.05m/s (-1.2m/30s) | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 6,
+        "category": "06_up_axis_spin_walk",
+        "title": "[06/10] [06_up_axis_spin_walk | spin=up_ccw h=high] v=2.36m/s (+68.0m/30s) | 6.94rad/s (+32.1 revs) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.90m (minZ=0.80m) | in_niche=100% | CoT=1.26 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 7,
+        "category": "07_right_axis_logroll",
+        "title": "[07/10] [07_right_axis_logroll | spin=right_fwd h=any] v=1.24m/s (+36.6m/30s) | 5.77rad/s (+27.0 revs) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.22m (minZ=0.16m) | in_niche=100% | CoT=3.31 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 8,
+        "category": "08_right_axis_somersault",
+        "title": "[08/10] [08_right_axis_somersault | spin=right_fwd h=any] v=1.12m/s (+33.0m/30s) | 1.62rad/s (+3.7 somersaults) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.36m (minZ=0.19m) | pelvis=+3.70 revs torso=+7.80 revs | CoT=3.74 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 9,
+        "category": "09_jump_highest_point",
+        "title": "[09/10] [01_highest_point] peak=2.416 m (+0.620 m above stand, at t=0.36s)",
+        "subtitle": "z_max=2.42m | z_CoM=1.29m | z_min=0.83m | t_air=0.640s | d_CoM=0.13m | fp64 free floor xfrc===0",
+        "duration_s": 8.0
+      },
+      {
+        "clip_num": 10,
+        "category": "10_jump_highest_com",
+        "title": "[10/10] [02_highest_com] peak=1.510 m (+0.502 m CoM leap, 1.227 m clearance, at t=0.48s)",
+        "subtitle": "z_max=2.23m | z_CoM=1.51m | z_min=1.23m | t_air=0.732s | d_CoM=0.38m | fp64 free floor xfrc===0",
+        "duration_s": 8.0
+      }
+    ]
+  },
+  {
+    "bundle_file": "milestones/highlights_by_body/microduck_highlights.npz",
+    "robot": "configs/robots/microduck.xml",
+    "group": "external_real_hardware",
+    "num_clips": 10,
+    "size_kb": 453.6,
+    "watch_command": ".venv/bin/python watch.py --playable milestones/highlights_by_body/microduck_highlights.npz",
+    "clips": [
+      {
+        "clip_num": 1,
+        "category": "01_upright_front_high",
+        "title": "[01/10] [01_upright_front_high | spin=none h=high] v=0.28m/s (+8.5m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.15m (minZ=0.14m) | in_niche=100% | net_omega=0.27rad/s | CoT=2.03 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 2,
+        "category": "02_upright_left_high",
+        "title": "[02/10] [02_upright_left_high | spin=none h=high] v=0.72m/s (+21.3m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.13m (minZ=0.11m) | in_niche=100% | net_omega=0.45rad/s | CoT=3.25 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 3,
+        "category": "03_upright_right_high",
+        "title": "[03/10] [03_upright_right_high | spin=none h=high] v=0.74m/s (+22.0m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.13m (minZ=0.11m) | in_niche=100% | net_omega=0.21rad/s | CoT=4.19 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 4,
+        "category": "04_upside_down_front_low",
+        "title": "[04/10] [04_upside_down_front_low | spin=none h=low] v=0.36m/s (+10.8m/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.06m (minZ=0.04m) | in_niche=98.7% | net_omega=0.20rad/s | CoT=5.93 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 5,
+        "category": "05_up_axis_pure_spin",
+        "title": "[05/10] [05_up_axis_pure_spin | spin=up_ccw h=high] omega=7.80rad/s (+37.3 revs/30s) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.13m (minZ=0.10m) | in_niche=100% | v=0.01m/s (+0.2m/30s) | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 6,
+        "category": "06_up_axis_spin_walk",
+        "title": "[06/10] [06_up_axis_spin_walk | spin=up_ccw h=high] v=0.72m/s (+21.4m/30s) | 9.50rad/s (+45.1 revs) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.14m (minZ=0.11m) | in_niche=100% | CoT=2.77 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 7,
+        "category": "07_right_axis_logroll",
+        "title": "[07/10] [07_right_axis_logroll | spin=right_fwd h=any] v=0.45m/s (+13.5m/30s) | 6.87rad/s (+32.6 revs) [MASTERED_FROM_REST]",
+        "subtitle": "meanZ=0.05m (minZ=0.04m) | in_niche=100% | CoT=1.83 | fp64 free floor xfrc===0",
+        "duration_s": 30.0
+      },
+      {
+        "clip_num": 8,
+        "category": "08_jump_lowest_point",
+        "title": "[08/10] [03_highest_lowest_point] peak=0.070 m airborne clearance (t_air=0.136s, at t=0.32s)",
+        "subtitle": "z_max=0.29m | z_CoM=0.15m | z_min=0.070m | t_air=0.136s | d_CoM=0.05m | fp64 free floor xfrc===0",
+        "duration_s": 8.0
+      },
+      {
+        "clip_num": 9,
+        "category": "09_jump_highest_point",
+        "title": "[09/10] [01_highest_point] peak=0.339 m (+7.2 cm above stand, at t=0.24s)",
+        "subtitle": "z_max=0.34m | z_CoM=0.17m | z_min=0.00m | t_air=0.012s | d_CoM=0.01m | fp64 free floor xfrc===0",
+        "duration_s": 8.0
+      },
+      {
+        "clip_num": 10,
+        "category": "10_jump_highest_com",
+        "title": "[10/10] [02_highest_com] peak=0.187 m (+5.5 cm CoM rise, at t=0.40s)",
+        "subtitle": "z_max=0.33m | z_CoM=0.19m | z_min=0.00m | t_air=0.008s | d_CoM=0.01m | fp64 free floor xfrc===0",
+        "duration_s": 8.0
+      }
+    ]
+  },
+  {
     "bundle_file": "milestones/highlights_by_body/triped_alien_highlights.npz",
     "robot": "configs/robots/triped_alien.xml",
     "group": "core_morphology",
