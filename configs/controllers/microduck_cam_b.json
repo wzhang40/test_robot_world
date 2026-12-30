@@ -1,0 +1,26 @@
+{
+  "name": "microduck_cam_b",
+  "description": "Option B Camera-Target Zero-Reset Controller for Pollen Robotics MicroDuck (camera mounted on front head visor jaw_soft, fixed nominal camera height & level horizon, 5-key control + 2.4x BW knockdown self-righting).",
+  "robot": "configs/robots/microduck.xml",
+  "L_m": 0.264,
+  "ready_keyframe": null,
+  "camera_body": "jaw_soft",
+  "camera_offset_ready": [0.045, 0.0, 0.0],
+  "up_axis": "+xml_up",
+  "forward_axis": "+xml_fwd",
+  "support_parts": [
+    "ankle_left",
+    "ankle_right",
+    "left_foot_collision",
+    "right_foot_collision"
+  ],
+  "height_scale_range": [1.0, 1.0],
+  "pitch_deg_range": [0.0, 0.0],
+  "walk_speed_froude_range": [0.16, 0.16],
+  "motor_noise": 0.02,
+  "sensor_noise": 0.015,
+  "non_foot_touch_cost": 0.35,
+  "non_foot_force_cost_per_bw": 0.25,
+  "knockdown_force_bw": 1.65,
+  "live_knockdown_force_bw": 2.40
+}
