@@ -246,6 +246,7 @@ def build_camera_cmd_obs_cpu(
     base_obs: np.ndarray,
     data: mujoco.MjData,
     *,
+    root_bid: int,
     cam_bid: int,
     cam_pos_local: np.ndarray,
     cam_up_local: np.ndarray,
@@ -261,7 +262,10 @@ def build_camera_cmd_obs_cpu(
     pitch_rad: float = 0.0,
     speed_froude: float = 0.16,
 ) -> np.ndarray:
-    """Build exact `[base_obs, u*_cam(3), f*_cam(3), (h*-h_cam)/L(1), (v*/v0)_cam(3)]` on CPU."""
+    """Build exact `[base_obs, g_root(3), u*_cam(3), f*_cam(3), (h*-h_cam)/L(1), (v*/v0)_cam(3)]` on CPU."""
+    R_root = data.xmat[root_bid].reshape(3, 3)
+    g_root = R_root.T @ (-n0_up)
+
     R_b = data.xmat[cam_bid].reshape(3, 3)
     p_cam = data.xpos[cam_bid] + R_b @ cam_pos_local
     h_cam = float(np.dot(p_cam, n0_up))
@@ -276,8 +280,11 @@ def build_camera_cmd_obs_cpu(
     h_star = float(height_scale) * h_cam0
     v_star_froude = (float(walk_flag) * float(speed_froude)) * d_h
 
-    cmd10 = np.array(
+    cmd13 = np.array(
         [
+            float(g_root[0]),
+            float(g_root[1]),
+            float(g_root[2]),
             float(np.dot(u_star, r_cam)),
             float(np.dot(u_star, u_cam)),
             float(np.dot(u_star, f_cam)),
@@ -291,7 +298,7 @@ def build_camera_cmd_obs_cpu(
         ],
         dtype=np.float32,
     )
-    return np.concatenate([base_obs.astype(np.float32), cmd10], axis=0)
+    return np.concatenate([base_obs.astype(np.float32), cmd13], axis=0)
 
 
 class SelfContainedController:
@@ -314,7 +321,8 @@ class SelfContainedController:
         self.l_left = np.asarray(self.meta["l_left"], dtype=np.float64)
 
         self.ref_body_id = int(self.meta.get("cam_body_id", self.meta.get("ref_body_id", 1)))
-        self.shove_body_id = int(self.meta.get("shove_body_id", self.ref_body_id))
+        self.root_body_id = int(self.meta.get("root_body_id", self.meta.get("shove_body_id", 1)))
+        self.shove_body_id = int(self.meta.get("shove_body_id", self.root_body_id))
         self.cam_body_id = self.ref_body_id
         self.cam_pos_local = np.asarray(self.meta.get("cam_pos_local", [0.0, 0.0, 0.0]), dtype=np.float64)
         self.local_up = np.asarray(self.meta.get("cam_up_local", self.meta.get("local_up", [0.0, 0.0, 1.0])), dtype=np.float64)
@@ -371,6 +379,7 @@ class SelfContainedController:
         return build_camera_cmd_obs_cpu(
             base_obs,
             data,
+            root_bid=self.root_body_id,
             cam_bid=self.cam_body_id,
             cam_pos_local=self.cam_pos_local,
             cam_up_local=self.local_up,
@@ -758,13 +767,16 @@ def introspect_robot_and_contacts(
     for si in range(128):
         qu = q_rel.copy()
         yaw = float(rng.uniform(-math.pi, math.pi))
-        tilt_jit = _axis_angle_quat_wxyz(rng.normal(size=3), float(rng.uniform(0.0, 0.06)))
+        # Continuous fan from exact Ready (si=0) to medium/deep crouch (si=127) so Half A bridges squat-to-stand smoothly
+        fan = 0.0 if si == 0 else (0.05 + 0.40 * ((si % 32) / 31.0) if si >= 64 else 0.06)
+        tilt_jit = _axis_angle_quat_wxyz(rng.normal(size=3), float(rng.uniform(0.0, min(0.18, 0.05 + 0.25 * fan))))
         q_rot = _quat_mul_wxyz(_axis_angle_quat_wxyz(n0_up, yaw), tilt_jit)
         if has_free:
             qu[qa_root + 3 : qa_root + 7] = q_rot
         if si > 0:
             for idx_j, qa in enumerate(j_qadrs):
-                jit = float(rng.uniform(-0.05, 0.05))
+                max_j = min(fan, 0.35 * (j_his[idx_j] - j_los[idx_j]))
+                jit = float(rng.uniform(-max_j, max_j))
                 qu[qa] = float(np.clip(q_rel[qa] + jit, j_los[idx_j] + 0.01, j_his[idx_j] - 0.01))
         d.qpos[:] = qu
         mujoco.mj_forward(m, d)
@@ -773,6 +785,8 @@ def introspect_robot_and_contacts(
             qu[qa_root : qa_root + 3] += (0.001 - mzu) * n0_up
             qu[qa_root : qa_root + 2] = 0.0
         upright_bank.append(qu.astype(np.float32))
+
+    root_bid = int(m.body(cpu_env._root_name).id) if cpu_env._root_name else robot_bids[0]
 
     return {
         "pose_source": used_pose_src,
@@ -796,6 +810,7 @@ def introspect_robot_and_contacts(
         "settle_ctrl": settle_ctrl,
         "robot_bids": robot_bids,
         "b_mass_norm": b_mass_norm,
+        "root_bid": root_bid,
         "shove_bid": shove_bid,
         "cam_bid": cam_bid,
         "cam_body_name": mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, cam_bid) or str(cam_bid),
@@ -893,6 +908,7 @@ def verify_gpu_cpu_parity(spec: dict[str, Any], device: torch.device) -> tuple[f
     wp_bg = wp.from_torch(b_gnd)
     naconmax = int(gpu_env.mjw_data.contact.dist.shape[0])
 
+    root_bid = int(info["root_bid"])
     cam_bid = int(info["cam_bid"])
     cam_pos_g = torch.tensor(info["cam_pos_local"], dtype=torch.float32, device=device)
     cam_up_g = torch.tensor(info["cam_up_local"], dtype=torch.float32, device=device)
@@ -930,15 +946,17 @@ def verify_gpu_cpu_parity(spec: dict[str, Any], device: torch.device) -> tuple[f
             err = float(np.max(np.abs(q_gpu - cpu_env.data.qpos)))
             max_q_err = max(max_q_err, err)
 
-            # Verify 10-D camera observation parity
+            # Verify 13-D camera + root-IMU observation parity
             cpu_full = build_camera_cmd_obs_cpu(
                 cpu_obs_base, cpu_env.data,
-                cam_bid=cam_bid, cam_pos_local=info["cam_pos_local"],
+                root_bid=root_bid, cam_bid=cam_bid, cam_pos_local=info["cam_pos_local"],
                 cam_up_local=info["cam_up_local"], cam_fwd_local=info["cam_fwd_local"],
                 n0_up=info["n0_up"], u_front=info["u_front"], l_left=info["l_left"],
                 L=info["L"], h_cam0=info["h_cam0"],
                 walk_flag=1.0, target_yaw_rad=0.6, height_scale=1.1, pitch_rad=0.2, speed_froude=0.16,
             )
+            R_rt = quat_to_rotmat_gpu(gpu_env.xquat[w_test : w_test + 1, root_bid, :])[0]
+            g_rt = R_rt.T @ (-n0_g)
             R_cb = quat_to_rotmat_gpu(gpu_env.xquat[w_test : w_test + 1, cam_bid, :])[0]
             p_cg = gpu_env.xpos[w_test, cam_bid] + R_cb @ cam_pos_g
             u_cg = R_cb @ cam_up_g
@@ -949,13 +967,14 @@ def verify_gpu_cpu_parity(spec: dict[str, Any], device: torch.device) -> tuple[f
             us_g = -math.sin(0.2) * dh_g + math.cos(0.2) * n0_g
             vs_g = 0.16 * dh_g
             hc_g = (p_cg * n0_g).sum()
-            cmd10_g = torch.stack([
+            cmd13_g = torch.stack([
+                g_rt[0], g_rt[1], g_rt[2],
                 (us_g * r_cg).sum(), (us_g * u_cg).sum(), (us_g * f_cg).sum(),
                 (fs_g * r_cg).sum(), (fs_g * u_cg).sum(), (fs_g * f_cg).sum(),
                 torch.clamp((1.1 * info["h_cam0"] - hc_g) / info["L"], -2.0, 2.0),
                 (vs_g * r_cg).sum(), (vs_g * u_cg).sum(), (vs_g * f_cg).sum(),
             ]).detach().cpu().numpy()
-            max_cam_obs_err = max(max_cam_obs_err, float(np.max(np.abs(cmd10_g - cpu_full[-10:]))))
+            max_cam_obs_err = max(max_cam_obs_err, float(np.max(np.abs(cmd13_g - cpu_full[-13:]))))
 
             supp_cnt.zero_()
             ns_cnt.zero_()
@@ -1015,6 +1034,7 @@ def evaluate_controller_fp64_cpu(
     has_free = env._root_freejoint_name is not None
     qa_root = int(m.joint(env._root_freejoint_name).qposadr[0]) if has_free else 0
 
+    root_bid = int(info["root_bid"])
     cam_bid = int(info["cam_bid"])
     shove_bid = int(info["shove_bid"])
     cam_pos_loc = info["cam_pos_local"]
@@ -1084,7 +1104,7 @@ def evaluate_controller_fp64_cpu(
 
             full_obs = build_camera_cmd_obs_cpu(
                 obs, d,
-                cam_bid=cam_bid, cam_pos_local=cam_pos_loc,
+                root_bid=root_bid, cam_bid=cam_bid, cam_pos_local=cam_pos_loc,
                 cam_up_local=cam_up_loc, cam_fwd_local=cam_fwd_loc,
                 n0_up=n0_up, u_front=u_front, l_left=l_left,
                 L=L, h_cam0=h_cam0,
@@ -1352,7 +1372,7 @@ def train_controller(args: argparse.Namespace) -> None:
         nconmax=nconmax_cfg, njmax=njmax_cfg, device=str(device),
     )
 
-    obs_dim = int(gpu_env.obs_dim + 10)  # +10 dimensionless camera-frame command features
+    obs_dim = int(gpu_env.obs_dim + 13)  # +3 onboard root-IMU gravity + 10 dimensionless camera-frame command features
     act_dim = int(gpu_env.act_dim)
     ac = MultiSeedActorCritic(R, obs_dim, act_dim, hidden=256).to(device)
     opt = torch.optim.AdamW(ac.parameters(), lr=float(args.lr), eps=1e-5)
@@ -1373,6 +1393,7 @@ def train_controller(args: argparse.Namespace) -> None:
 
     b_ids_g = torch.tensor(info["robot_bids"], dtype=torch.long, device=device)
     b_mass_g = torch.tensor(info["b_mass_norm"], dtype=torch.float32, device=device).view(1, -1, 1)
+    root_bid = int(info["root_bid"])
     cam_bid = int(info["cam_bid"])
     shove_bid = int(info["shove_bid"])
 
@@ -1487,6 +1508,8 @@ def train_controller(args: argparse.Namespace) -> None:
         return p_c_now
 
     def _build_obs_gpu(base_obs: torch.Tensor) -> torch.Tensor:
+        R_rt = quat_to_rotmat_gpu(torch.nan_to_num(gpu_env.xquat[:, root_bid, :], nan=0.0))
+        g_rt = torch.einsum("bji,j->bi", R_rt, -n0_t)
         p_c, r_c, u_c, f_c = _cam_kinematics_gpu()
         h_c = (p_c * n0_t).sum(dim=-1)
         d_h = torch.cos(psi_star).unsqueeze(-1) * uf_t.unsqueeze(0) + torch.sin(psi_star).unsqueeze(-1) * ll_t.unsqueeze(0)
@@ -1497,8 +1520,11 @@ def train_controller(args: argparse.Namespace) -> None:
         h_s = h_scale_cmd * h_cam0
         v_s = (walk_cmd * froude_cmd).unsqueeze(-1) * d_h
 
-        cmd10 = torch.stack(
+        cmd13 = torch.stack(
             [
+                g_rt[:, 0],
+                g_rt[:, 1],
+                g_rt[:, 2],
                 (u_s * r_c).sum(-1),
                 (u_s * u_c).sum(-1),
                 (u_s * f_c).sum(-1),
@@ -1512,7 +1538,7 @@ def train_controller(args: argparse.Namespace) -> None:
             ],
             dim=-1,
         )
-        return torch.cat([base_obs, cmd10], dim=-1)
+        return torch.cat([base_obs, cmd13], dim=-1)
 
     def _save_eval(upd_i: int) -> dict[str, Any]:
         t_ev = time.perf_counter()
@@ -1544,6 +1570,7 @@ def train_controller(args: argparse.Namespace) -> None:
             "cam_pos_local": info["cam_pos_local"].tolist(),
             "cam_up_local": info["cam_up_local"].tolist(),
             "cam_fwd_local": info["cam_fwd_local"].tolist(),
+            "root_body_id": root_bid,
             "shove_body_id": shove_bid,
             "q_ready": info["q_ready"].tolist(),
             "ready_norm_action": info["ready_norm_action"].tolist(),
@@ -1710,14 +1737,13 @@ def train_controller(args: argparse.Namespace) -> None:
                 any_ns = (ns_cnt > 0).float()
                 c_non_foot = nf_scale * (alpha_touch * any_ns + alpha_force * torch.clamp(f_ns_bw, 0.0, 4.0))
 
-                # Camera kinematics & smooth non-vanishing Lorentzian tracking reward
+                # Camera kinematics & zero-dead-zone convex height + non-vanishing velocity tracking reward
                 p_c_now, _, u_c, f_c = _cam_kinematics_gpu()
                 v_cam_raw = (p_c_now - prev_pcam) / dt
                 prev_pcam = p_c_now.clone()
-                filt_vcam = 0.50 * filt_vcam + 0.50 * v_cam_raw
 
                 h_c_now = (p_c_now * n0_t).sum(dim=-1)
-                h_s = h_scale_cmd * h_cam0
+                h_s = torch.clamp(h_scale_cmd * h_cam0, min=1e-4)
                 d_h = torch.cos(psi_star).unsqueeze(-1) * uf_t.unsqueeze(0) + torch.sin(psi_star).unsqueeze(-1) * ll_t.unsqueeze(0)
                 cp = torch.cos(pitch_cmd).unsqueeze(-1)
                 sp = torch.sin(pitch_cmd).unsqueeze(-1)
@@ -1727,17 +1753,21 @@ def train_controller(args: argparse.Namespace) -> None:
                 c_up = torch.clamp((u_c * u_s).sum(dim=-1), -1.0, 1.0)
                 c_face = torch.clamp((f_c * f_s).sum(dim=-1), -1.0, 1.0)
 
-                # Non-vanishing Lorentzian height accuracy `1 / (1 + ((h_cam - h*) / sigma_h)^2)`
-                a_h = 1.0 / (1.0 + ((h_c_now - h_s) / max(sigma_h, 1e-4)).pow(2))
-                s_rise = 0.5 * (0.5 * (1.0 + c_up)) + 0.5 * a_h
+                # Linear floor-lift ratio `h_ratio` in `s_rise` (strong constant upward slope right off the floor!)
+                # + convex `h_ratio^2` below `0.96 h*` and smooth Gaussian overshoot penalty above `1.05 h*` in `g_cam`!
+                h_ratio = torch.clamp(h_c_now / (0.96 * h_s), 0.0, 1.0)
+                h_over = torch.clamp(h_c_now - 1.05 * h_s, min=0.0) / max(0.20 * h_cam0, 1e-4)
+                a_h = (h_ratio.pow(2)) * torch.exp(-h_over.pow(2))
+                s_rise = 0.5 * (0.5 * (1.0 + c_up)) + 0.5 * h_ratio
                 g_cam = torch.clamp(c_up, 0.0, 1.0).pow(2) * a_h
 
                 a_face = (0.5 * (1.0 + c_face)).pow(2)
 
-                v_horiz = filt_vcam - (filt_vcam * n0_t).sum(dim=-1, keepdim=True) * n0_t
+                v_horiz = v_cam_raw - (v_cam_raw * n0_t).sum(dim=-1, keepdim=True) * n0_t
                 v_target = (walk_cmd * froude_cmd * v0).unsqueeze(-1) * d_h
                 v_err_sq = (v_horiz - v_target).pow(2).sum(dim=-1)
-                a_vel = 1.0 / (1.0 + v_err_sq / max((0.12 * v0) ** 2, 1e-5))
+                v_err = torch.sqrt(v_err_sq + 1e-8)
+                a_vel = 0.92 * torch.exp(-v_err_sq / max((0.12 * v0) ** 2, 1e-5)) + 0.08 / (1.0 + v_err / max(0.45 * v0, 1e-3))
 
                 # 100% dimensionless stillness factor when `walk_cmd == 0` and camera faces within ~20 deg
                 gyro_raw = gpu_env.sensordata[:, gpu_env._gyro_idx][:, :3]
@@ -1746,7 +1776,7 @@ def train_controller(args: argparse.Namespace) -> None:
                 want_still = (walk_cmd < 0.5) & (c_face > 0.94)
                 a_still = torch.where(
                     want_still,
-                    1.0 / (1.0 + (omega_mag / max(0.30 * omega0, 1e-3)).pow(2) + 4.0 * qd_j_dimless_sq),
+                    torch.exp(-(omega_mag / max(0.30 * omega0, 1e-3)).pow(2) - 4.0 * qd_j_dimless_sq),
                     torch.ones_like(omega_mag),
                 )
 
