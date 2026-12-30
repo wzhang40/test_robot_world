@@ -65,7 +65,7 @@ def main() -> None:
     L = float(ctrl.meta.get("L_m", 0.264))
     M_tot = float(np.sum(env.model.body_mass[1:]))
     F0 = M_tot * 9.81
-    kd_bw = float(ctrl.spec.get("knockdown_force_bw", 1.65))
+    kd_bw = float(ctrl.spec.get("live_knockdown_force_bw", max(2.40, float(ctrl.spec.get("knockdown_force_bw", 1.65)))))
     dt_ctrl = float(env.model.opt.timestep * env.frame_skip)   # 0.04 s (25 Hz policy)
     tau0 = math.sqrt(L / 9.81)
     kd_ticks = max(2, int(round(tau0 / dt_ctrl)))

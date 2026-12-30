@@ -16,5 +16,6 @@
   "sensor_noise": 0.015,
   "non_foot_touch_cost": 0.35,
   "non_foot_force_cost_per_bw": 0.25,
-  "knockdown_force_bw": 1.65
+  "knockdown_force_bw": 1.65,
+  "live_knockdown_force_bw": 2.40
 }
