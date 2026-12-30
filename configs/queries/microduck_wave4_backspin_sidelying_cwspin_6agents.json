@@ -1,0 +1,13 @@
+{
+  "name": "microduck_wave4_backspin_sidelying_cwspin_6agents",
+  "description": "Pollen MicroDuck Wave-4 trick discovery (2 independent agents x 3 modes = 6 parallel agents): supine turtle backspin, side-lying headfirst crawl, and clockwise upright spinning walk (up_cw).",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "a0_supine_backspin_turtle", "up": "+xml_fwd", "forward": "-xml_up", "spin": "up_ccw", "height": "low"},
+    {"name": "a1_supine_backspin_turtle", "up": "+xml_fwd", "forward": "-xml_up", "spin": "up_ccw", "height": "low"},
+    {"name": "a0_sidelying_headfirst_crawl", "up": "+xml_left", "forward": "+xml_up", "spin": "none", "height": "low"},
+    {"name": "a1_sidelying_headfirst_crawl", "up": "+xml_left", "forward": "+xml_up", "spin": "none", "height": "low"},
+    {"name": "a0_upright_cw_spin_walk", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_cw", "height": "high", "h_min_m": 0.108},
+    {"name": "a1_upright_cw_spin_walk", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_cw", "height": "high", "h_min_m": 0.108}
+  ]
+}

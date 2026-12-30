@@ -1,0 +1,13 @@
+{
+  "name": "h1_wave4_cartwheel_backspin_sidelying_6agents",
+  "description": "Unitree H1 Wave-4 trick discovery (2 independent agents x 3 modes = 6 parallel agents): sideways cartwheel roll (facing left + right_fwd spin), supine breakdance backspin turtle (on back + up_ccw spin), and side-lying headfirst crawl.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_sideways_cartwheel", "up": "+xml_up", "forward": "+xml_left", "spin": "right_fwd", "height": "any"},
+    {"name": "a1_sideways_cartwheel", "up": "+xml_up", "forward": "+xml_left", "spin": "right_fwd", "height": "any"},
+    {"name": "a0_supine_backspin_turtle", "up": "+xml_fwd", "forward": "-xml_up", "spin": "up_ccw", "height": "low"},
+    {"name": "a1_supine_backspin_turtle", "up": "+xml_fwd", "forward": "-xml_up", "spin": "up_ccw", "height": "low"},
+    {"name": "a0_sidelying_headfirst_crawl", "up": "+xml_left", "forward": "+xml_up", "spin": "none", "height": "low"},
+    {"name": "a1_sidelying_headfirst_crawl", "up": "+xml_left", "forward": "+xml_up", "spin": "none", "height": "low"}
+  ]
+}
