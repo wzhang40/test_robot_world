@@ -1,0 +1,13 @@
+{
+  "name": "h1_wave5_cwspin_backroll_windmill_6agents",
+  "description": "Unitree H1 Wave-5 trick discovery (2 independent agents x 3 modes = 6 parallel agents): clockwise upright spinning sprint (up_cw), backward end-over-end somersault roll, and prone breakdance windmill spin.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_upright_cw_spin_walk", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_cw", "height": "high", "h_min_m": 0.84},
+    {"name": "a1_upright_cw_spin_walk", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_cw", "height": "high", "h_min_m": 0.84},
+    {"name": "a0_right_axis_backroll", "up": "+xml_up", "forward": "-xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a1_right_axis_backroll", "up": "+xml_up", "forward": "-xml_fwd", "spin": "right_fwd", "height": "any"},
+    {"name": "a0_prone_breakdance_windmill", "up": "-xml_fwd", "forward": "+xml_up", "spin": "up_ccw", "height": "low"},
+    {"name": "a1_prone_breakdance_windmill", "up": "-xml_fwd", "forward": "+xml_up", "spin": "up_ccw", "height": "low"}
+  ]
+}
