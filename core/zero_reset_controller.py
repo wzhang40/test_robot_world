@@ -1333,12 +1333,12 @@ def train_controller(args: argparse.Namespace) -> None:
                 f_fw_w = torch.einsum("bij,j->bi", R_ref, loc_fwd_t)
                 up_cos = (u_up_w * n0_t).sum(dim=-1)
 
-                # Smooth self-righting potential `s_rise in [0, 1]` + standing envelope `g_stand in [0, 1]`
-                s_rise = 0.5 * (0.5 * (1.0 + up_cos)) + 0.5 * torch.clamp(h_now / max(0.92 * h_ready, 1e-4), 0.0, 1.0)
-                g_stand = (
-                    torch.clamp((up_cos - 0.50) / 0.40, 0.0, 1.0)
-                    * torch.clamp((h_now - 0.65 * h_ready) / max(0.25 * h_ready, 1e-4), 0.0, 1.0)
-                )
+                # Smooth self-righting potential `s_rise in [0, 1]` + zero-dead-zone upright envelope `g_stand in [0, 1]`
+                # (Using smooth `(max(0, up_cos) * clip(h / (0.95*h_ready), 0, 1))^2` avoids a zero-gradient plateau in a low 2-foot crouch!)
+                s_rise = 0.5 * (0.5 * (1.0 + up_cos)) + 0.5 * torch.clamp(h_now / max(0.95 * h_ready, 1e-4), 0.0, 1.0)
+                up_pos = torch.clamp(up_cos, 0.0, 1.0)
+                h_ratio = torch.clamp(h_now / max(0.95 * h_ready, 1e-4), 0.0, 1.0)
+                g_stand = (up_pos * h_ratio).pow(2)
 
                 d_star = torch.cos(psi_star).unsqueeze(-1) * uf_t.unsqueeze(0) + torch.sin(psi_star).unsqueeze(-1) * ll_t.unsqueeze(0)
                 head_cos = torch.clamp((f_fw_w * d_star).sum(dim=-1), -1.0, 1.0)
@@ -1364,7 +1364,7 @@ def train_controller(args: argparse.Namespace) -> None:
                 r_cmd_walk = 0.30 * a_head + 0.70 * a_head * a_vel
                 r_cmd = torch.where(walk_cmd > 0.5, r_cmd_walk, r_cmd_stop)
 
-                r_task = 0.20 * s_rise + 0.80 * g_stand * r_cmd
+                r_task = 0.15 * s_rise + 0.85 * g_stand * r_cmd
                 c_smooth = 0.02 * act_delta_sq
                 rew = r_task - c_non_foot - c_smooth
 
