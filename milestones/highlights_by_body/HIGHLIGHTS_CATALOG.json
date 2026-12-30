@@ -576,6 +576,53 @@
     ]
   },
   {
+    "bundle_file": "milestones/highlights_by_body/microduck_5key_controller_highlights.npz",
+    "video_file": "milestones/highlights_by_body/videos/microduck_5key_controller_highlights.mp4",
+    "robot": "configs/robots/microduck.xml",
+    "group": "functional_zero_reset_controller",
+    "num_clips": 5,
+    "size_kb": 143.6,
+    "watch_command": ".venv/bin/python watch.py --playable milestones/highlights_by_body/microduck_5key_controller_highlights.npz",
+    "live_controller_command": ".venv/bin/python play_controller.py --controller milestones/controllers/microduck_poc_controller.pt",
+    "clips": [
+      {
+        "clip_num": 1,
+        "category": "01_continuous_5key_and_knockdowns",
+        "title": "[01/05 46s ZERO-RESET 5-KEY + 2x 2.4xBW KNOCKDOWNS] footOnly=95.7% | v_walk=0.25m/s | v_stop=0.03m/s",
+        "subtitle": "Ready -> Fwd -> Stop -> Left+45 -> Left+90 -> Fwd -> Right+45 -> Stop -> 2.4xBW Shove#1 -> Self-Right -> Fwd -> 2.4xBW Shove#2 -> Self-Right -> Stop",
+        "duration_s": 46.0
+      },
+      {
+        "clip_num": 2,
+        "category": "02_self_right_prone_face_down",
+        "title": "[02/05 SELF-RIGHT prone_face_down] [RECOVERED_TO_2_FEET] footOnly=93.7% | v_stop=0.02m/s",
+        "subtitle": "Dropped Face-Down -> Lever Push-Off -> 2-Foot Ready | nonFoot=2.9% (0% once standing)",
+        "duration_s": 7.0
+      },
+      {
+        "clip_num": 3,
+        "category": "03_self_right_supine_on_back",
+        "title": "[03/05 SELF-RIGHT supine_on_back] [RECOVERED_TO_2_FEET] footOnly=85.1% | v_stop=0.02m/s",
+        "subtitle": "Dropped On Back -> Rock & Lever Up -> 2-Foot Ready | nonFoot=9.7% (0% once standing)",
+        "duration_s": 7.0
+      },
+      {
+        "clip_num": 4,
+        "category": "04_self_right_right_side_fall",
+        "title": "[04/05 SELF-RIGHT right_side_fall] [RECOVERED_TO_2_FEET] footOnly=91.4% | v_stop=0.01m/s",
+        "subtitle": "Dropped On Right Side -> Self-Right -> 2-Foot Ready | nonFoot=2.9% (0% once standing)",
+        "duration_s": 7.0
+      },
+      {
+        "clip_num": 5,
+        "category": "05_self_right_left_side_fall",
+        "title": "[05/05 SELF-RIGHT left_side_fall] [RECOVERED_TO_2_FEET] footOnly=92.0% | v_stop=0.02m/s",
+        "subtitle": "Dropped On Left Side -> Self-Right -> 2-Foot Ready | nonFoot=2.3% (0% once standing)",
+        "duration_s": 7.0
+      }
+    ]
+  },
+  {
     "bundle_file": "milestones/highlights_by_body/triped_alien_highlights.npz",
     "robot": "configs/robots/triped_alien.xml",
     "group": "core_morphology",

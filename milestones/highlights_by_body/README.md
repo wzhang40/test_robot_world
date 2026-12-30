@@ -11,6 +11,7 @@ All clips are `100%` `fp64` CPU MuJoCo verified (`xfrc_applied === 0`, zero fail
 | `humanoid_neck` | `58` | `8m 28s` (`507.8s`) | `videos/humanoid_neck_highlights.mp4` | `8.1 MB` | `humanoid_neck_highlights.npz` |
 | `unitree_h1` | `10` | `1m 36s` (`96.5s`) | `videos/unitree_h1_highlights.mp4` | `904 KB` | `unitree_h1_highlights.npz` |
 | `microduck` | `10` | `1m 35s` (`94.7s`) | `videos/microduck_highlights.mp4` | `1.08 MB` | `microduck_highlights.npz` |
+| `microduck_5key_controller` | `5` | `1m 14s` (`74.0s`) | `videos/microduck_5key_controller_highlights.mp4` | `762 KB` | `microduck_5key_controller_highlights.npz` |
 | `snake` | `16` | `1m 57s` (`116.5s`) | `videos/snake_highlights.mp4` | `1.4 MB` | `snake_highlights.npz` |
 | `humanoid_parkour_steps` | `16` | `1m 28s` (`87.5s`) | `videos/humanoid_parkour_steps_highlights.mp4` | `1.1 MB` | `humanoid_parkour_steps_highlights.npz` |
 | `triped_alien` | `15` | `1m 51s` (`111.3s`) | `videos/triped_alien_highlights.mp4` | `1.2 MB` | `triped_alien_highlights.npz` |
@@ -275,3 +276,16 @@ All clips are `100%` `fp64` CPU MuJoCo verified (`xfrc_applied === 0`, zero fail
 - **#08** (`08_jump_lowest_point`, `8.0s`): [08/10] [03_highest_lowest_point] peak=0.070 m airborne clearance (t_air=0.136s, at t=0.32s)
 - **#09** (`09_jump_highest_point`, `8.0s`): [09/10] [01_highest_point] peak=0.339 m (+7.2 cm above stand, at t=0.24s)
 - **#10** (`10_jump_highest_com`, `8.0s`): [10/10] [02_highest_com] peak=0.187 m (+5.5 cm CoM rise, at t=0.40s)
+
+## `microduck_5key_controller_highlights.npz` (5 verified zero-reset controller demos | `configs/robots/microduck.xml`)
+```bash
+# Interactive live 5-key controller (Up=Fwd, Down=Stop/Ready, Left=+45 deg, Right=-45 deg, 0=Knockdown):
+.venv/bin/python play_controller.py --controller milestones/controllers/microduck_poc_controller.pt
+# Or replay recorded showcase clips:
+.venv/bin/python watch.py --playable milestones/highlights_by_body/microduck_5key_controller_highlights.npz
+```
+- **#01** (`01_continuous_5key_and_knockdowns`, `46.0s`): [01/05 46s ZERO-RESET 5-KEY + 2x 2.4xBW KNOCKDOWNS] footOnly=95.7% | v_walk=0.25m/s | v_stop=0.03m/s
+- **#02** (`02_self_right_prone_face_down`, `7.0s`): [02/05 SELF-RIGHT prone_face_down] [RECOVERED_TO_2_FEET] footOnly=93.7% | v_stop=0.02m/s
+- **#03** (`03_self_right_supine_on_back`, `7.0s`): [03/05 SELF-RIGHT supine_on_back] [RECOVERED_TO_2_FEET] footOnly=85.1% | v_stop=0.02m/s
+- **#04** (`04_self_right_right_side_fall`, `7.0s`): [04/05 SELF-RIGHT right_side_fall] [RECOVERED_TO_2_FEET] footOnly=91.4% | v_stop=0.01m/s
+- **#05** (`05_self_right_left_side_fall`, `7.0s`): [05/05 SELF-RIGHT left_side_fall] [RECOVERED_TO_2_FEET] footOnly=92.0% | v_stop=0.02m/s
