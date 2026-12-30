@@ -1,0 +1,21 @@
+{
+  "name": "microduck_poc",
+  "description": "Self-contained zero-reset functional controller for Pollen Robotics MicroDuck (Ready/Stop default, Forward, Turn +/-45 deg, Knockdown self-righting, soft non-foot contact cost).",
+  "robot": "configs/robots/microduck.xml",
+  "L_m": 0.264,
+  "up_axis": "+xml_up",
+  "forward_axis": "+xml_fwd",
+  "support_parts": [
+    "ankle_left",
+    "ankle_right",
+    "left_foot_collision",
+    "right_foot_collision"
+  ],
+  "walk_speed_froude": 0.16,
+  "motor_noise": 0.02,
+  "sensor_noise": 0.015,
+  "non_foot_touch_cost": 0.35,
+  "non_foot_force_cost_per_bw": 0.25,
+  "knockdown_force_bw": 1.65,
+  "live_knockdown_force_bw": 2.40
+}

@@ -1,0 +1,75 @@
+{
+  "solver": "zero_reset_controller_v1",
+  "spec": "configs/controllers/microduck_poc.json",
+  "robot": "configs/robots/microduck.xml",
+  "update": 400,
+  "elapsed_wall_s": 1645.8,
+  "winning_seed": 0,
+  "winning_summary": {
+    "seed_idx": 0,
+    "score": 244.77,
+    "self_right_4poses": "4/4",
+    "self_right_count": 4,
+    "torture_48s_foot_only_pct": 97.2,
+    "torture_48s_non_foot_pct": 1.4,
+    "mean_walk_v_mps": 0.253,
+    "walk_dist_m": 5.113,
+    "mean_stop_speed_mps": 0.026,
+    "mean_head_cos": 0.905,
+    "end_upright_foot_only": true
+  },
+  "all_seeds": [
+    {
+      "seed_idx": 0,
+      "score": 244.77,
+      "self_right_4poses": "4/4",
+      "self_right_count": 4,
+      "torture_48s_foot_only_pct": 97.2,
+      "torture_48s_non_foot_pct": 1.4,
+      "mean_walk_v_mps": 0.253,
+      "walk_dist_m": 5.113,
+      "mean_stop_speed_mps": 0.026,
+      "mean_head_cos": 0.905,
+      "end_upright_foot_only": true
+    },
+    {
+      "seed_idx": 1,
+      "score": 244.06,
+      "self_right_4poses": "4/4",
+      "self_right_count": 4,
+      "torture_48s_foot_only_pct": 96.4,
+      "torture_48s_non_foot_pct": 1.4,
+      "mean_walk_v_mps": 0.25,
+      "walk_dist_m": 4.987,
+      "mean_stop_speed_mps": 0.024,
+      "mean_head_cos": 0.913,
+      "end_upright_foot_only": true
+    },
+    {
+      "seed_idx": 2,
+      "score": 220.03,
+      "self_right_4poses": "3/4",
+      "self_right_count": 3,
+      "torture_48s_foot_only_pct": 97.2,
+      "torture_48s_non_foot_pct": 1.3,
+      "mean_walk_v_mps": 0.253,
+      "walk_dist_m": 5.109,
+      "mean_stop_speed_mps": 0.025,
+      "mean_head_cos": 0.917,
+      "end_upright_foot_only": true
+    },
+    {
+      "seed_idx": 3,
+      "score": 244.58,
+      "self_right_4poses": "4/4",
+      "self_right_count": 4,
+      "torture_48s_foot_only_pct": 96.5,
+      "torture_48s_non_foot_pct": 1.8,
+      "mean_walk_v_mps": 0.256,
+      "walk_dist_m": 5.039,
+      "mean_stop_speed_mps": 0.028,
+      "mean_head_cos": 0.927,
+      "end_upright_foot_only": true
+    }
+  ]
+}
