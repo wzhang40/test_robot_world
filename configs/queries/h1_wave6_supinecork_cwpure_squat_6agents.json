@@ -1,0 +1,13 @@
+{
+  "name": "h1_wave6_supinecork_cwpure_squat_6agents",
+  "description": "Unitree H1 Wave-6 trick discovery (2 independent agents x 3 modes = 6 parallel agents): supine corkscrew roll (front_ccw), clockwise pure in-place upright pirouette (up_cw), and upright deep-squat duck walk (height=low).",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_supine_corkscrew_low", "up": "+xml_fwd", "forward": "-xml_up", "spin": "front_ccw", "height": "low"},
+    {"name": "a1_supine_corkscrew_low", "up": "+xml_fwd", "forward": "-xml_up", "spin": "front_ccw", "height": "low"},
+    {"name": "a0_upright_cw_pure_spin", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_cw", "pure_spin": true, "height": "high", "h_min_m": 0.84},
+    {"name": "a1_upright_cw_pure_spin", "up": "+xml_up", "forward": "+xml_fwd", "spin": "up_cw", "pure_spin": true, "height": "high", "h_min_m": 0.84},
+    {"name": "a0_upright_duck_squat_low", "up": "+xml_up", "forward": "+xml_fwd", "spin": "none", "height": "low"},
+    {"name": "a1_upright_duck_squat_low", "up": "+xml_up", "forward": "+xml_fwd", "spin": "none", "height": "low"}
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "name": "microduck_wave6_supinecork_invback_invleft_6agents",
+  "description": "Pollen MicroDuck Wave-6 trick discovery (2 independent agents x 3 modes = 6 parallel agents): supine corkscrew roll (front_ccw), upside-down backward paddle, and upside-down sideways left scoot.",
+  "L_m": 0.264,
+  "modes": [
+    {"name": "a0_supine_corkscrew_low", "up": "+xml_fwd", "forward": "-xml_up", "spin": "front_ccw", "height": "low"},
+    {"name": "a1_supine_corkscrew_low", "up": "+xml_fwd", "forward": "-xml_up", "spin": "front_ccw", "height": "low"},
+    {"name": "a0_upside_down_back_low", "up": "-xml_up", "forward": "-xml_fwd", "spin": "none", "height": "low"},
+    {"name": "a1_upside_down_back_low", "up": "-xml_up", "forward": "-xml_fwd", "spin": "none", "height": "low"},
+    {"name": "a0_upside_down_left_low", "up": "-xml_up", "forward": "+xml_left", "spin": "none", "height": "low"},
+    {"name": "a1_upside_down_left_low", "up": "-xml_up", "forward": "+xml_left", "spin": "none", "height": "low"}
+  ]
+}
