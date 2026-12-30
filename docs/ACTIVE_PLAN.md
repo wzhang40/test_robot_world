@@ -1,31 +1,54 @@
-# Active Execution Plan (`docs/ACTIVE_PLAN.md`)
+# Active Plan — Minimal Self-Contained MicroDuck Controller PoC (`docs/ACTIVE_PLAN.md`)
 
-> **Status:** `WAVES 1–5 COMPLETED (48 STRICTLY MASTERED TRICKS: 24 H1 + 24 MICRODUCK!) -> EXECUTING WAVE 6`
-> **Core Directive (`0` Code Edits):**
-> 1. **Zero Python / Algorithm Edits:** Keep `core/` and `queries/*.py` frozen while discovering new tricks via pure JSON multi-agent configurations.
-> 2. **Mastered-Only Highlight Rule:** Only tricks that survive the full `30.0 s` `fp64` CPU free-floor episode (`xfrc_applied === 0`, `fell == False`, visual filmstrip audited, `>= 5` monotonic whole-body `360°` revolutions on both `root` and `bolt_body` for spins) qualify as mastered.
+> **Status:** `READY FOR FINAL GO-AHEAD (Minimal 5-tap native MuJoCo passive viewer; soft non-foot contact cost; zero code modified yet)`
 
 ---
 
-## 1. Cumulative Mastered Tricks (`24` Unitree H1 + `24` Pollen MicroDuck = `48` Verified Skills)
+## 1. Exact Scope: Minimal Functional Proof of Concept on Pollen MicroDuck
 
-- **Wave 1 (`commit b5b1707`, published in `milestones/highlights_by_body/`):** `10` H1 + `10` MicroDuck = `20` tricks.
-- **Wave 2 (`commit 44d1051`):** `+3` H1 + `+3` MicroDuck = `+6` tricks.
-- **Wave 3 (`commit 0afa5bf`):** `+6` H1 (`3` SE(3) + `3` jumps) + `+6` MicroDuck (`3` SE(3) + `3` jumps) = `+12` tricks.
-- **Wave 4 (`commit 27c3167`):** `+3` H1 + `+3` MicroDuck = `+6` tricks.
-- **Wave 5 (`+4` Strictly Whole-Body Verified Tricks; `2` non-rotating/precessing candidates rejected by whole-body unwrapped spin audit):**
-  - **Unitree H1 (`+2` new tricks in `runs/unitree_h1/minimal_wave5_cwspin_backroll_windmill/free_floor_showcase.npz`):**
-    23. `upright_cw_spin_walk` (`a0`, clip `0`): **`4.22 m/s`** (`+121.3 m / 30 s`) + **`8.00 rad/s`** (**`-37.5` `pelvis` / `-37.9` `torso` clockwise `360°` revolutions**, `100%` in-niche, `CoT = 1.28`)
-    24. `prone_breakdance_windmill` (`a0`, clip `4`): **`2.70 m/s`** (`+79.6 m / 30 s`) + **`4.01 rad/s`** (**`+18.4` whole-body `360°` revolutions**, `100%` in-niche; `a1` clip `5` also `+19.8` revs at `2.41 m/s`)
-    *(Rejected by spin audit: `right_axis_backroll` clips `2,3` had `+0.09` / `+0.20` torso revolutions — waist precession rather than whole-body somersaults.)*
-  - **Pollen MicroDuck (`+2` new tricks in `runs/microduck/minimal_wave5_cartwheel_windmill_cwpure/free_floor_showcase.npz`):**
-    23. `sideways_cartwheel` (`a0`, clip `0`): **`0.95 m/s`** (`+28.4 m / 30 s`) + **`9.74 rad/s`** (**`+46.5` whole-body `360°` revolutions** around `Y`, `100%` in-niche; `a1` clip `1` also `+49.7` revs at `0.87 m/s`)
-    24. `upright_cw_pure_spin` (`a1`, clip `5`): **`14.70 rad/s` (`2.34 rev/s` = `-71.6` clockwise whole-body `360°` revolutions in `30 s`)**, stationary (`v = -0.002 m/s`, `travel = +0.49 m / 30 s`, `100%` in-niche)
-    *(Rejected by spin audit: `prone_breakdance_windmill` clip `3` oscillated yaw `+0.13` net revs without full `360°` turns.)*
+- **Robot:** Unmodified raw [configs/robots/microduck.xml](configs/robots/microduck.xml) (`0.737 kg`, `L = 0.264 m`, `14` XL330 position servos, armless, `38%` mass in neck + head shell).
+- **Designated Feet (`0` ground-contact cost):** `left_foot_collision` (`ankle_left`) and `right_foot_collision` (`ankle_right`), declared in `configs/controllers/microduck_poc.json`.
+- **No `Relaxed` State:** Default state at startup is **`Ready / Stop`** (`walk_flag = 0`) — upright balanced stance on the two feet, zero horizontal drift, facing the current target heading $\psi^*$.
+- **Simple Native `mujoco.viewer.launch_passive` Tap Controls (`0` custom OpenGL/GLFW boilerplate, `0` hotkey collisions with MuJoCo viewer):**
+  1. **`Up-Arrow` (or `1`):** **Forward** — sets `walk_flag = 1` (walks forward along target heading $\psi^*$ until `Stop` is pressed).
+  2. **`Down-Arrow` (or `2`):** **Stop / Ready** — sets `walk_flag = 0` (decelerates and holds quiet 2-foot `Ready` stance).
+  3. **`Left-Arrow` (or `[` / `,`):** **Turn Left `45°`** — shifts $\psi^* \leftarrow \psi^* + 45^\circ$ (turns `+45°` in place if stopped, or steers `+45°` left if walking forward).
+  4. **`Right-Arrow` (or `]` / `.`):** **Turn Right `45°`** — shifts $\psi^* \leftarrow \psi^* - 45^\circ$.
+  5. **`0` (or `Enter`):** **Knockdown Test** — applies a strong random 3D force/torque push impulse to `trunk_base` / `jaw_soft` (`0` state resets) so we watch the policy self-right back onto its two feet and resume `Ready` (or resume walking if `walk_flag == 1`).
 
 ---
 
-## 2. Wave-6 Multi-Agent Trick Discovery Queue (`0` Code Edits)
+## 2. Observation & Command Interface (`100%` Onboard, Zero World-Origin Leak)
 
-1. **Wave 6A — Unitree H1 Supine Corkscrew (`front_ccw`), Clockwise Pure In-Place Pirouette (`up_cw`), & Upright Deep-Squat Duck Walk (`configs/queries/h1_wave6_supinecork_cwpure_squat_6agents.json`, `6` independent agents).**
-2. **Wave 6B — Pollen MicroDuck Supine Corkscrew (`front_ccw`), Upside-Down Backward Paddle, & Upside-Down Sideways Left Scoot (`configs/queries/microduck_wave6_supinecork_invback_invleft_6agents.json`, `6` independent agents).**
+- **Onboard Proprioception + IMU + Touch:**
+  - Body-frame gravity vector (`3`), body angular velocity (`3`), joint angle offsets (`14`), joint velocities (`14`), previous action (`14`), and per-link local touch/contact force indicators.
+- **3-Scalar Ego-Centric Command Input:**
+  - `(walk_flag, cos(psi* - psi_body), sin(psi* - psi_body))` where `walk_flag in {0, 1}` and `psi_body` is current heading yaw.
+
+---
+
+## 3. First-Principles Objective & Zero-Reset Training (`core/`)
+
+1. **Physical Trade-Off Reward (`r = r_upright_task - c_non_foot - c_effort`):**
+   - **Smooth Upright Task Term (`r_upright_task >= 0`):**
+     - Smooth uprightness factor $g_{\text{up}} \in [0, 1]$ giving continuous gradient from lying flat (`0`) up to 2-foot standing height (`1`).
+     - Multiplied by heading alignment $\to \psi^*$ and velocity tracking:
+       - `walk_flag == 0` (**Ready / Stop / Turn-in-Place `±45°`**): rewards zero planar velocity ($\mathbf{v}_{xy} \to \mathbf{0}$) and zero residual yaw rate once $\Delta\psi \to 0$.
+       - `walk_flag == 1` (**Forward**): rewards sustainable, stoppable 2-foot forward walking speed $v_{\text{fwd}} \to v^*$ along $\psi^*$ with zero lateral drift.
+   - **Non-Foot Ground Contact Cost (`c_non_foot >= 0`):**
+     - `0` on `left_foot_collision` & `right_foot_collision`.
+     - On all other geoms: dimensionless touch + body-weight normal-force cost, $\alpha_{\text{touch}}\mathbb{I}(F_{\text{nf}} > 0) + \alpha_{\text{force}}(F_{\text{nf}} / (M g))$.
+     - Because episodes **never terminate/reset on falls**, lying on the floor continuously pays $c_{\text{non-foot}}$ for `0` reward, so the policy freely accepts `~0.5 s` of gentle neck/head/trunk push-off cost to self-right onto its two feet and stays `100%` foot-only during standing, walking, `±45°` turning, and stopping.
+2. **Multi-Seed Hardware-Invariant PPO:**
+   - `R = 4` independent parallel policy seeds (`GroupedLinear` `bmm`), mixed initial poses (`50%` upright `Ready`, `50%` random 3D fallen poses), random mid-episode command toggles (`Stop <-> Forward`, `±45°` turns), and random mid-episode knockdown pushes (`0` fall resets).
+3. **Authoritative `fp64` CPU Closed-Loop Acceptance Test:**
+   - One continuous `60 s` zero-reset `fp64` CPU scripted torture episode (`Fallen Drop -> Self-Right to Ready -> Forward -> Stop -> Turn +45°/+90° -> Turn -45° -> Forward+Turn -> Hard Knockdown Push -> Self-Right -> Stop`), saved as both playable `watch.py` `.npz` / `.mp4` and interactive `play_controller.py`.
+
+---
+
+## 4. Clean Deliverables
+
+1. `configs/controllers/microduck_poc.json` — human-readable robot + `support_parts` spec.
+2. General zero-reset controllable policy trainer `build_controller.py` (`--resume` ready, immediate `Round 0` checkpoint).
+3. Self-contained `runs/microduck/controller_poc/controller.pt` (`act(obs, walk_flag, target_yaw)`).
+4. `play_controller.py` — lightweight native `mujoco.viewer.launch_passive` `60 FPS` interactive simulator (`Up` forward, `Down` stop, `Left` `+45°`, `Right` `-45°`, `0`/`Enter` knockdown).
