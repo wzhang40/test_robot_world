@@ -1106,8 +1106,12 @@ def train_controller(args: argparse.Namespace) -> None:
     has_free = cpu_ref._root_freejoint_name is not None
     root_qadr = int(cpu_ref.model.joint(cpu_ref._root_freejoint_name).qposadr[0]) if has_free else 0
 
-    # Zero-reset episode horizon (`500` ticks = `20.0 s` continuous rollout with zero fall resets!)
+    # Half A (`local_m < M_hw // 2`): Upright control attractor worlds (truncates after 10 fallen ticks with exact V(s'_fallen) bootstrap so >=50% of batch always practices 2-foot Ready/Forward/Turn/Stop).
+    # Half B (`local_m >= M_hw // 2`): 100% Zero-Reset self-righting & knockdown worlds (0 fall resets ever; spawns fallen or upright with knockdown shoves).
     T_ep = int(args.episode_ticks)
+    local_m = torch.arange(N_hw, dtype=torch.long, device=device) % M_hw
+    is_attractor_slot = local_m < (M_hw // 2)
+    out_ticks = torch.zeros(N_hw, dtype=torch.long, device=device)
     timer = (torch.arange(N_hw, dtype=torch.long, device=device) * 43) % T_ep
     walk_cmd = torch.zeros(N_hw, dtype=torch.float32, device=device)
     psi_star = torch.zeros(N_hw, dtype=torch.float32, device=device)
@@ -1117,9 +1121,11 @@ def train_controller(args: argparse.Namespace) -> None:
     def _com_gpu() -> torch.Tensor:
         return (torch.nan_to_num(xipos_g[:, b_ids_g, :], nan=0.0) * b_mass_g).sum(dim=1)
 
-    def _spawn_worlds(w_ids: torch.Tensor, upright_prob: float = 0.50) -> torch.Tensor:
+    def _spawn_worlds(w_ids: torch.Tensor) -> torch.Tensor:
         cnt = int(w_ids.numel())
-        is_up = torch.rand(cnt, device=device) < upright_prob
+        slot_att = is_attractor_slot[w_ids]
+        # Attractor slots always spawn upright; zero-reset slots spawn 70% fallen + 30% upright (for mid-walk knockdowns)
+        is_up = torch.where(slot_att, torch.ones(cnt, dtype=torch.bool, device=device), torch.rand(cnt, device=device) < 0.30)
         idx_u = torch.randint(0, upright_bank_g.shape[0], (cnt,), device=device)
         idx_f = torch.randint(0, fallen_bank_g.shape[0], (cnt,), device=device)
         q_pick = torch.where(is_up.unsqueeze(-1), upright_bank_g[idx_u], fallen_bank_g[idx_f])
@@ -1127,16 +1133,16 @@ def train_controller(args: argparse.Namespace) -> None:
         a_zero = gpu_env._neutral_action.unsqueeze(0).repeat(cnt, 1)
         xfrc_g[w_ids] = 0.0
         push_ticks_left[w_ids] = 0
+        out_ticks[w_ids] = 0
         gpu_env.branch_from_snapshots(w_ids, q_pick, v_zero, a_zero, q_jitter=0.03, v_jitter=0.05)
 
         # Initialize target heading `psi_star` near initial yaw (or snapped to 45-deg increments)
         R_ref = _ref_rot_gpu(w_ids)
         fw_w = torch.einsum("bij,j->bi", R_ref, loc_fwd_t)
         yaw0 = torch.atan2((fw_w * ll_t).sum(-1), (fw_w * uf_t).sum(-1))
-        # Half start in Ready/Stop (`walk_cmd=0`), half start in Forward or +/-45 turn!
-        walk_cmd[w_ids] = (torch.rand(cnt, device=device) < 0.35).float()
+        walk_cmd[w_ids] = (torch.rand(cnt, device=device) < 0.40).float()
         step_k = torch.randint(-2, 3, (cnt,), device=device).float() * (math.pi / 4.0)
-        psi_star[w_ids] = torch.where(is_up, yaw0 + step_k * (torch.rand(cnt, device=device) < 0.4).float(), yaw0)
+        psi_star[w_ids] = torch.where(is_up, yaw0 + step_k * (torch.rand(cnt, device=device) < 0.45).float(), yaw0)
         return _com_gpu()[w_ids]
 
     def _build_obs_gpu(base_obs: torch.Tensor) -> torch.Tensor:
@@ -1206,7 +1212,7 @@ def train_controller(args: argparse.Namespace) -> None:
         return bs
 
     ids_all = torch.arange(N_hw, dtype=torch.long, device=device)
-    prev_c = _spawn_worlds(ids_all, upright_prob=0.55)
+    prev_c = _spawn_worlds(ids_all)
     prev_act = gpu_env.smoothed_action.clone()
 
     if start_upd == 1:
@@ -1265,8 +1271,8 @@ def train_controller(args: argparse.Namespace) -> None:
                     mult = torch.where(torch.rand(ti.numel(), device=device) < 0.75, 1.0, 2.0)
                     psi_star[ti] = psi_star[ti] + dirs * mult * (math.pi / 4.0)
 
-                # Mid-episode physical knockdown force impulses (`xfrc_applied` for ~1.0 * tau0 so dv/v0 = F/F0 across any scale L!)
-                start_kd = (push_ticks_left == 0) & (torch.rand(N_hw, device=device) < kd_prob)
+                # Mid-episode physical knockdown force impulses on zero-reset Half B (`xfrc_applied` for ~1.0 * tau0 so dv/v0 = F/F0 across any scale L!)
+                start_kd = (~is_attractor_slot) & (push_ticks_left == 0) & (torch.rand(N_hw, device=device) < (2.0 * kd_prob))
                 if bool(start_kd.any()):
                     ki = torch.where(start_kd)[0]
                     ang = torch.empty(ki.numel(), device=device).uniform_(-math.pi, math.pi)
@@ -1369,24 +1375,36 @@ def train_controller(args: argparse.Namespace) -> None:
                 rew = r_task - c_non_foot - c_smooth
 
                 timer += 1
+                in_up_cone = (up_cos >= 0.55) & (h_now >= 0.72 * h_ready) & (ns_cnt == 0)
+                out_ticks = torch.where(in_up_cone, torch.zeros_like(out_ticks), out_ticks + 1)
+
                 bad_num = (~torch.isfinite(gpu_env.qpos).all(dim=-1)) | (~torch.isfinite(gpu_env.qvel).all(dim=-1))
-                ep_end = (timer >= T_ep) | bad_num
+                att_fall_trunc = is_attractor_slot & (out_ticks >= 10)
+                trunc = ((timer >= T_ep) | att_fall_trunc) & (~bad_num)
+                ep_end = trunc | bad_num
+
+                rew_sum += float(rew.mean().item())
+                foot_only_acc += float(in_up_cone.float().mean().item())
+
+                # Exact GAE truncation bootstrap: evaluate `V(s'_{before_respawn})` BEFORE teleporting `ep_end` worlds,
+                # so truncated episodes bootstrap true infinite-horizon value (including negative fallen value `V(s'_fallen)`
+                # learned on Half B!) while `b_done = ep_end` prevents cross-episode advantage leakage.
+                if bool(trunc.any()):
+                    ob_post = _build_obs_gpu(gpu_env.get_obs(apply_noise=True)).view(R, M_hw, obs_dim)
+                    v_post = ac.critic_val(ac.norm_obs(ob_post)).view(N_hw)
+                    rew = rew + torch.where(trunc, gamma * v_post, torch.zeros_like(rew))
 
                 b_obs[t] = ob_full
                 b_araw[t] = araw
                 b_logp[t] = logp
                 b_rew[t] = rew.view(R, M_hw)
-                # Note: `timer >= T_ep` is a time-limit truncation (bootstrap value, NOT terminal zero); only `bad_num` is terminal
-                b_done[t] = bad_num.float().view(R, M_hw)
+                b_done[t] = ep_end.float().view(R, M_hw)
                 b_val[t] = val
-
-                rew_sum += float(rew.mean().item())
-                foot_only_acc += float(((g_stand > 0.8) & (ns_cnt == 0)).float().mean().item())
 
                 if bool(ep_end.any()):
                     ri = torch.where(ep_end)[0]
                     timer[ri] = 0
-                    prev_c[ri] = _spawn_worlds(ri, upright_prob=0.50)
+                    prev_c[ri] = _spawn_worlds(ri)
                     prev_act[ri] = gpu_env.smoothed_action[ri].clone()
 
             # Bootstrap value at end of rollout chunk
