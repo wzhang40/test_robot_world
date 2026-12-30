@@ -14,7 +14,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import math
+import threading
 import time
 from pathlib import Path
 
@@ -46,6 +48,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Interactive 60 FPS 5-Key Zero-Reset Robot Controller")
     ap.add_argument("--controller", type=str, default="runs/microduck/microduck_poc/controller.pt", help="Path to exported controller.pt")
     ap.add_argument("--headless-smoke", action="store_true", help="Run non-GUI closed-loop verification smoke test and exit")
+    ap.add_argument("--max-seconds", type=float, default=0.0, help="Optional live viewer auto-exit timer in seconds (0 = run until closed)")
     args = ap.parse_args()
 
     ctrl_path = Path(args.controller)
@@ -57,8 +60,12 @@ def main() -> None:
         sensor_noise=0.0, randomize_reset=False,
     )
     env.reset(seed=0)
+    act_ids = [int(env.model.actuator(n).id) for n in env._act_names]
+    assert len(act_ids) == env._n_act
     env.data.qpos[:] = ctrl.q_ready.astype(np.float64)
     env.data.qvel[:] = 0.0
+    env.data.xfrc_applied[:] = 0.0
+    env._smoothed_action[:] = env._neutral_action
     mujoco.mj_forward(env.model, env.data)
     obs = env._get_obs()
 
@@ -70,8 +77,10 @@ def main() -> None:
     tau0 = math.sqrt(L / 9.81)
     kd_ticks = max(2, int(round(tau0 / dt_ctrl)))
     sub_render = 2                                              # 50-60 FPS smooth visual sub-stepping
-    steps_per_render = max(1, env.frame_skip // sub_render)
-    dt_render = float(env.model.opt.timestep * steps_per_render)
+    chunk_steps = [
+        (env.frame_skip // sub_render) + (1 if s < (env.frame_skip % sub_render) else 0)
+        for s in range(sub_render)
+    ]
 
     state = {
         "walk_flag": 0.0,
@@ -79,29 +88,12 @@ def main() -> None:
         "knockdown_ticks": 0,
         "knockdown_wrench": np.zeros(6, dtype=np.float64),
     }
-    rng = np.random.default_rng()
-
-    if args.headless_smoke:
-        t0 = time.perf_counter()
-        for t in range(50):
-            if t == 10:
-                state["walk_flag"] = 1.0
-            elif t == 25:
-                state["target_yaw"] += math.pi / 4.0
-            elif t == 35:
-                state["walk_flag"] = 0.0
-            act = ctrl.act(obs, env.data, state["walk_flag"], state["target_yaw"])
-            obs, _, _, _, _ = env.step(act)
-        ms = 1000.0 * (time.perf_counter() - t0) / 50.0
-        assert np.all(np.isfinite(env.data.qpos))
-        env.close()
-        print(f"PLAY_CONTROLLER HEADLESS SMOKE OK: {ctrl_path} ({ms:.2f} ms/step << 15 ms budget)")
-        return
+    rng = np.random.default_rng(0 if args.headless_smoke else None)
 
     def _trigger_knockdown() -> None:
         ang = float(rng.uniform(-math.pi, math.pi))
         h_dir = math.cos(ang) * ctrl.u_front + math.sin(ang) * ctrl.l_left
-        f_vec = kd_bw * F0 * (h_dir - 0.10 * ctrl.n0_up)
+        f_vec = kd_bw * F0 * (h_dir - 0.15 * ctrl.n0_up)
         state["knockdown_wrench"][0:3] = f_vec
         state["knockdown_wrench"][3:6] = 0.0
         state["knockdown_ticks"] = kd_ticks
@@ -126,6 +118,91 @@ def main() -> None:
         elif ch == "0" or keycode in (257, 335):                # '0' or Enter -> Knockdown Test
             _trigger_knockdown()
 
+    def _step_one_policy_tick(
+        cur_ctrl: SelfContainedController,
+        cur_obs: np.ndarray,
+        cam: mujoco.MjvCamera,
+        scn: mujoco.MjvScene,
+        lock_fn,
+        sync_fn,
+        *,
+        realtime: bool,
+    ) -> np.ndarray:
+        """Single authoritative per-tick execution path shared 100% between GUI viewer and `--headless-smoke`."""
+        act = cur_ctrl.act(cur_obs, env.data, state["walk_flag"], state["target_yaw"])
+        a_clip = np.clip(np.asarray(act, dtype=np.float64), -1.0, 1.0)
+        alpha = env.action_smoothing
+        env._smoothed_action = (1.0 - alpha) * env._smoothed_action + alpha * a_clip
+        ctrl_u = env._ctrl_low + 0.5 * (env._smoothed_action + 1.0) * (env._ctrl_high - env._ctrl_low)
+
+        with lock_fn():
+            for idx_a, aid in enumerate(act_ids):
+                env.data.ctrl[aid] = float(ctrl_u[idx_a])
+
+            env.data.xfrc_applied[:] = 0.0
+            if state["knockdown_ticks"] > 0:
+                env.data.xfrc_applied[cur_ctrl.ref_body_id] = state["knockdown_wrench"]
+                state["knockdown_ticks"] -= 1
+
+        # Step physics in 2 render chunks per 25 Hz policy tick -> smooth 50-60 FPS GUI (< 1 ms compute!)
+        for n_sub in chunk_steps:
+            t0 = time.perf_counter()
+            with lock_fn():
+                for _ in range(n_sub):
+                    mujoco.mj_step(env.model, env.data)
+
+                ref_pos = env.data.xpos[cur_ctrl.ref_body_id]
+                cam.lookat[0] = float(ref_pos[0])
+                cam.lookat[1] = float(ref_pos[1])
+                cam.lookat[2] = max(0.35 * L, float(ref_pos[2]))
+
+                d_star = math.cos(state["target_yaw"]) * cur_ctrl.u_front + math.sin(state["target_yaw"]) * cur_ctrl.l_left
+                scn.ngeom = 0
+                _draw_heading_arrow(scn, ref_pos, d_star, state["walk_flag"], L)
+            sync_fn()
+
+            if realtime:
+                dt_chunk = float(env.model.opt.timestep * n_sub)
+                el = time.perf_counter() - t0
+                if el < dt_chunk:
+                    time.sleep(dt_chunk - el)
+
+        with lock_fn():
+            env.data.xfrc_applied[:] = 0.0
+            next_obs = env._get_obs()
+        return next_obs
+
+    if args.headless_smoke:
+        scn = mujoco.MjvScene(env.model, maxgeom=200)
+        cam = mujoco.MjvCamera()
+        t0 = time.perf_counter()
+        n_smoke_ticks = 90
+        for t in range(n_smoke_ticks):
+            if t == 8:
+                _on_key(265)       # Up-Arrow -> Forward
+            elif t == 22:
+                _on_key(263)       # Left-Arrow -> Turn Left +45 deg
+            elif t == 34:
+                _on_key(262)       # Right-Arrow -> Turn Right -45 deg
+            elif t == 44:
+                _on_key(264)       # Down-Arrow -> Stop / Ready
+            elif t == 50:
+                _on_key(ord("0"))  # '0' -> Knockdown Test (exercises shove + self-righting!)
+            obs = _step_one_policy_tick(
+                ctrl, obs, cam, scn, contextlib.nullcontext, lambda: None, realtime=False
+            )
+            assert scn.ngeom == 1
+        ms = 1000.0 * (time.perf_counter() - t0) / float(n_smoke_ticks)
+        assert np.all(np.isfinite(env.data.qpos)) and np.all(np.isfinite(env.data.qvel))
+        R_ref = env.data.xmat[ctrl.ref_body_id].reshape(3, 3)
+        up_cos = float(np.dot(R_ref @ ctrl.local_up, ctrl.n0_up))
+        env.close()
+        print(
+            f"PLAY_CONTROLLER HEADLESS SMOKE OK: {ctrl_path} "
+            f"({ms:.2f} ms/tick << 15 ms budget, post-knockdown up_cos={up_cos:.3f})"
+        )
+        return
+
     print(
         f"Loaded Self-Contained Zero-Reset Controller for {ctrl.robot} ({ctrl_path})\n"
         f"  Up-Arrow    (or '1')       : Forward\n"
@@ -140,8 +217,11 @@ def main() -> None:
         viewer.cam.distance = max(0.65, 2.5 * L)
         viewer.cam.elevation = -20.0
         viewer.cam.azimuth = 130.0
+        t_start = time.perf_counter()
 
         while viewer.is_running():
+            if args.max_seconds > 0.0 and (time.perf_counter() - t_start) >= args.max_seconds:
+                break
             # Live hot-reload if training updates `controller.pt` on disk!
             if ctrl_path.is_file():
                 try:
@@ -153,43 +233,14 @@ def main() -> None:
                 except Exception:
                     pass
 
-            act = ctrl.act(obs, env.data, state["walk_flag"], state["target_yaw"])
-            a_clip = np.clip(act, -1.0, 1.0)
-            env._smoothed_action = (
-                env.action_smoothing * env._smoothed_action + (1.0 - env.action_smoothing) * a_clip
+            obs = _step_one_policy_tick(
+                ctrl, obs, viewer.cam, viewer.user_scn, viewer.lock, viewer.sync, realtime=True
             )
-            ctrl_u = env._ctrl_low + 0.5 * (env._smoothed_action + 1.0) * (env._ctrl_high - env._ctrl_low)
-            for idx_a, aid in enumerate(env._act_ids):
-                env.data.ctrl[aid] = float(ctrl_u[idx_a])
 
-            env.data.xfrc_applied[:] = 0.0
-            if state["knockdown_ticks"] > 0:
-                env.data.xfrc_applied[ctrl.ref_body_id] = state["knockdown_wrench"]
-                state["knockdown_ticks"] -= 1
-
-            # Step physics in 2 render chunks per 25 Hz policy tick -> smooth 50-60 FPS GUI (< 1 ms compute!)
-            for _ in range(sub_render):
-                t0 = time.perf_counter()
-                for _ in range(steps_per_render):
-                    mujoco.mj_step(env.model, env.data)
-
-                ref_pos = env.data.xpos[ctrl.ref_body_id]
-                viewer.cam.lookat[0] = float(ref_pos[0])
-                viewer.cam.lookat[1] = float(ref_pos[1])
-                viewer.cam.lookat[2] = max(0.35 * L, float(ref_pos[2]))
-
-                d_star = math.cos(state["target_yaw"]) * ctrl.u_front + math.sin(state["target_yaw"]) * ctrl.l_left
-                viewer.user_scn.ngeom = 0
-                _draw_heading_arrow(viewer.user_scn, ref_pos, d_star, state["walk_flag"], L)
-                viewer.sync()
-
-                el = time.perf_counter() - t0
-                if el < dt_render:
-                    time.sleep(dt_render - el)
-
-            env.data.xfrc_applied[:] = 0.0
-            obs = env._get_obs()
-
+    # Let `launch_passive`'s daemon render thread finish `simulate.destroy()` before Python's `atexit` calls `glfw.terminate()`
+    for th in threading.enumerate():
+        if th is not threading.main_thread():
+            th.join(timeout=2.0)
     env.close()
 
 
