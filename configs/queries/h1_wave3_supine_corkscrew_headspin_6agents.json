@@ -1,0 +1,13 @@
+{
+  "name": "h1_wave3_supine_corkscrew_headspin_6agents",
+  "description": "Unitree H1 Wave-3 trick discovery (2 independent agents x 3 modes = 6 parallel agents): supine feet-first crab scoot, prone corkscrew torpedo roll (front_ccw), and pure in-place inverted headspin.",
+  "L_m": 1.80,
+  "modes": [
+    {"name": "a0_supine_feetfirst_scoot", "up": "+xml_fwd", "forward": "-xml_up", "spin": "none", "height": "low"},
+    {"name": "a1_supine_feetfirst_scoot", "up": "+xml_fwd", "forward": "-xml_up", "spin": "none", "height": "low"},
+    {"name": "a0_prone_corkscrew_torpedo", "up": "-xml_fwd", "forward": "+xml_up", "spin": "front_ccw", "height": "low"},
+    {"name": "a1_prone_corkscrew_torpedo", "up": "-xml_fwd", "forward": "+xml_up", "spin": "front_ccw", "height": "low"},
+    {"name": "a0_upside_down_pure_headspin", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "pure_spin": true, "height": "any"},
+    {"name": "a1_upside_down_pure_headspin", "up": "-xml_up", "forward": "+xml_fwd", "spin": "up_ccw", "pure_spin": true, "height": "any"}
+  ]
+}
